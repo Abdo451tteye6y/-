@@ -1,0 +1,6 @@
+{
+  "name": "رفيق",
+  "description": "مساعد دراسي ذكي يدعم تفريغ المحاضرات، تلخيصها، الإجابة عن أسئلة المنهج PDF، تنظيم جدول المذاكرة، ومتابعة أخبار الجامعة مع المزامنة السحابية والتشفير المتقدم.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

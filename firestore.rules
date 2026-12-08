@@ -1,0 +1,232 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidFolder(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.colorHex is string && data.colorHex.size() >= 4 && data.colorHex.size() <= 12 &&
+             data.iconName is string && data.iconName.size() >= 1 && data.iconName.size() <= 40 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidLecture(data, userId) {
+      return data.userId == userId &&
+             data.folderId is string && data.folderId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.courseName is string && data.courseName.size() <= 100 &&
+             data.transcript is string && data.transcript.size() <= 120000 &&
+             data.summary is string && data.summary.size() <= 40000 &&
+             data.keyPoints is list && data.keyPoints.size() <= 30 &&
+             (data.keyPoints.size() == 0 || data.keyPoints[0] is string) &&
+             data.sourceType in ['RECORDING', 'AUDIO_FILE', 'TEXT_NOTE'] &&
+             data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400 &&
+             data.encrypted is bool &&
+             (!('linkedPdfId' in data) || (data.linkedPdfId is string && data.linkedPdfId.size() <= 128)) &&
+             (!('linkedPdfTitle' in data) || (data.linkedPdfTitle is string && data.linkedPdfTitle.size() <= 160)) &&
+             (!('extraCurricularNotes' in data) || (data.extraCurricularNotes is list && data.extraCurricularNotes.size() <= 20)) &&
+             (!('masteryPercent' in data) || (data.masteryPercent is int && data.masteryPercent >= 0 && data.masteryPercent <= 100)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPdf(data, userId) {
+      return data.userId == userId &&
+             data.folderId is string && data.folderId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
+             data.summary is string && data.summary.size() <= 40000 &&
+             data.pageCount is int && data.pageCount >= 0 && data.pageCount <= 5000 &&
+             data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 104857600 &&
+             data.localCacheKey is string && data.localCacheKey.size() <= 200 &&
+             (!('masteryPercent' in data) || (data.masteryPercent is int && data.masteryPercent >= 0 && data.masteryPercent <= 100)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStudySession(data, userId) {
+      return data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.courseName is string && data.courseName.size() <= 100 &&
+             data.dayOfWeek is int && data.dayOfWeek >= 1 && data.dayOfWeek <= 7 &&
+             data.startTime is string && data.startTime.size() >= 4 && data.startTime.size() <= 10 &&
+             data.endTime is string && data.endTime.size() >= 4 && data.endTime.size() <= 10 &&
+             data.sessionType in ['LECTURE', 'STUDY', 'EXAM_PREP'] &&
+             data.reminderEnabled is bool &&
+             data.completed is bool &&
+             data.notes is string && data.notes.size() <= 500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidNewsSource(data, userId) {
+      return data.userId == userId &&
+             data.institutionName is string && data.institutionName.size() >= 1 && data.institutionName.size() <= 120 &&
+             data.feedUrl is string && data.feedUrl.size() >= 1 && data.feedUrl.size() <= 500 &&
+             data.alertKeywords is list && data.alertKeywords.size() <= 20 &&
+             (data.alertKeywords.size() == 0 || data.alertKeywords[0] is string) &&
+             data.alertsEnabled is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidNewsArticle(data, userId) {
+      return data.userId == userId &&
+             data.sourceId is string && data.sourceId.size() <= 128 &&
+             data.institutionName is string && data.institutionName.size() >= 1 && data.institutionName.size() <= 120 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+             data.summary is string && data.summary.size() <= 2000 &&
+             data.articleUrl is string && data.articleUrl.size() <= 500 &&
+             data.publishedLabel is string && data.publishedLabel.size() <= 100 &&
+             data.important is bool &&
+             data.bookmarked is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPreferences(data, userId) {
+      return data.userId == userId &&
+             data.nightReadingMode is bool &&
+             data.readingFontScale is number && data.readingFontScale >= 0.8 && data.readingFontScale <= 1.6 &&
+             data.e2eeEnabled is bool &&
+             data.e2eeSalt is string && data.e2eeSalt.size() <= 128 &&
+             data.e2eeVerifier is string && data.e2eeVerifier.size() <= 256 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get, delete: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create, update: if false;
+
+      match /folders/{folderId} {
+        allow get: if isOwner(userId) && isValidId(folderId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(folderId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'colorHex', 'iconName', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'colorHex', 'iconName', 'createdAt', 'updatedAt']) &&
+                         isValidFolder(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(folderId) &&
+                         isValidFolder(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'colorHex', 'iconName', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(folderId);
+      }
+
+      match /lectures/{lectureId} {
+        allow get: if isOwner(userId) && isValidId(lectureId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(lectureId) &&
+                         incoming().keys().hasAll(['userId', 'folderId', 'title', 'courseName', 'transcript', 'summary', 'keyPoints', 'sourceType', 'durationSeconds', 'encrypted', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'folderId', 'title', 'courseName', 'transcript', 'summary', 'keyPoints', 'sourceType', 'durationSeconds', 'encrypted', 'createdAt', 'updatedAt']) &&
+                         isValidLecture(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(lectureId) &&
+                         isValidLecture(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['folderId', 'title', 'courseName', 'transcript', 'summary', 'keyPoints', 'encrypted', 'linkedPdfId', 'linkedPdfTitle', 'extraCurricularNotes', 'masteryPercent', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(lectureId);
+      }
+
+      match /pdfs/{pdfId} {
+        allow get: if isOwner(userId) && isValidId(pdfId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(pdfId) &&
+                         incoming().keys().hasAll(['userId', 'folderId', 'title', 'fileName', 'summary', 'pageCount', 'sizeBytes', 'localCacheKey', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'folderId', 'title', 'fileName', 'summary', 'pageCount', 'sizeBytes', 'localCacheKey', 'createdAt', 'updatedAt']) &&
+                         isValidPdf(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(pdfId) &&
+                         isValidPdf(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['folderId', 'title', 'summary', 'masteryPercent', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(pdfId);
+      }
+
+      match /studySessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(sessionId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'courseName', 'dayOfWeek', 'startTime', 'endTime', 'sessionType', 'reminderEnabled', 'completed', 'notes', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'courseName', 'dayOfWeek', 'startTime', 'endTime', 'sessionType', 'reminderEnabled', 'completed', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidStudySession(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(sessionId) &&
+                         isValidStudySession(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'courseName', 'dayOfWeek', 'startTime', 'endTime', 'sessionType', 'reminderEnabled', 'completed', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(sessionId);
+      }
+
+      match /newsSources/{sourceId} {
+        allow get: if isOwner(userId) && isValidId(sourceId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(sourceId) &&
+                         incoming().keys().hasAll(['userId', 'institutionName', 'feedUrl', 'alertKeywords', 'alertsEnabled', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'institutionName', 'feedUrl', 'alertKeywords', 'alertsEnabled', 'createdAt', 'updatedAt']) &&
+                         isValidNewsSource(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(sourceId) &&
+                         isValidNewsSource(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['institutionName', 'feedUrl', 'alertKeywords', 'alertsEnabled', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(sourceId);
+      }
+
+      match /newsArticles/{articleId} {
+        allow get: if isOwner(userId) && isValidId(articleId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(articleId) &&
+                         incoming().keys().hasAll(['userId', 'sourceId', 'institutionName', 'title', 'summary', 'articleUrl', 'publishedLabel', 'important', 'bookmarked', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'sourceId', 'institutionName', 'title', 'summary', 'articleUrl', 'publishedLabel', 'important', 'bookmarked', 'createdAt', 'updatedAt']) &&
+                         isValidNewsArticle(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(articleId) &&
+                         isValidNewsArticle(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['important', 'bookmarked', 'summary', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(articleId);
+      }
+
+      match /preferences/{prefId} {
+        allow get: if isOwner(userId) && prefId == 'settings';
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && prefId == 'settings' &&
+                         incoming().keys().hasAll(['userId', 'nightReadingMode', 'readingFontScale', 'e2eeEnabled', 'e2eeSalt', 'e2eeVerifier', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'nightReadingMode', 'readingFontScale', 'e2eeEnabled', 'e2eeSalt', 'e2eeVerifier', 'updatedAt']) &&
+                         isValidPreferences(incoming(), userId);
+        allow update: if isOwner(userId) && prefId == 'settings' &&
+                         isValidPreferences(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['nightReadingMode', 'readingFontScale', 'e2eeEnabled', 'e2eeSalt', 'e2eeVerifier', 'updatedAt']);
+        allow delete: if isOwner(userId) && prefId == 'settings';
+      }
+    }
+  }
+}

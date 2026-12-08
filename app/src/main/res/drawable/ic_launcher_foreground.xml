@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <group
+        android:translateX="12"
+        android:translateY="12"
+        android:scaleX="1.5"
+        android:scaleY="1.5">
+        <!-- Sleek geometric R / open-page curve in Warm Ivory Cream -->
+        <path
+            android:pathData="M18,40 V22 C18,16.4772 22.4772,12 28,12 H32 C36.4183,12 40,15.5817 40,20 C40,24.4183 36.4183,28 32,28 H24 L37,40"
+            android:strokeWidth="4"
+            android:strokeColor="#F4EFE6"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+
+        <!-- Soft Periwinkle accent dot -->
+        <path
+            android:fillColor="#6E85F7"
+            android:pathData="M14.5,40 A3.5,3.5 0 1,0 21.5,40 A3.5,3.5 0 1,0 14.5,40 Z" />
+    </group>
+</vector>

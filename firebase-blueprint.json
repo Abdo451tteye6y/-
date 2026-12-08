@@ -1,0 +1,160 @@
+{
+  "entities": {
+    "Folder": {
+      "title": "Folder",
+      "description": "Organized study folder for grouping lecture summaries and curriculum PDFs.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "colorHex": { "type": "string" },
+        "iconName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "name", "colorHex", "iconName", "createdAt", "updatedAt"]
+    },
+    "Lecture": {
+      "title": "Lecture",
+      "description": "Transcribed and AI-summarized lecture or study note.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "folderId": { "type": "string" },
+        "title": { "type": "string" },
+        "courseName": { "type": "string" },
+        "transcript": { "type": "string" },
+        "summary": { "type": "string" },
+        "keyPoints": { "type": "array" },
+        "sourceType": { "type": "string", "enum": ["RECORDING", "AUDIO_FILE", "TEXT_NOTE"] },
+        "durationSeconds": { "type": "integer" },
+        "encrypted": { "type": "boolean" },
+        "linkedPdfId": { "type": "string" },
+        "linkedPdfTitle": { "type": "string" },
+        "extraCurricularNotes": { "type": "array" },
+        "masteryPercent": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "folderId", "title", "courseName", "transcript", "summary", "keyPoints", "sourceType", "durationSeconds", "encrypted", "createdAt", "updatedAt"]
+    },
+    "CurriculumPdf": {
+      "title": "CurriculumPdf",
+      "description": "Uploaded curriculum PDF metadata and AI-extracted overview.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "folderId": { "type": "string" },
+        "title": { "type": "string" },
+        "fileName": { "type": "string" },
+        "summary": { "type": "string" },
+        "pageCount": { "type": "integer" },
+        "sizeBytes": { "type": "integer" },
+        "localCacheKey": { "type": "string" },
+        "masteryPercent": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "folderId", "title", "fileName", "summary", "pageCount", "sizeBytes", "localCacheKey", "createdAt", "updatedAt"]
+    },
+    "StudySession": {
+      "title": "StudySession",
+      "description": "Lecture timetable or AI-organized study session with reminder state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "courseName": { "type": "string" },
+        "dayOfWeek": { "type": "integer" },
+        "startTime": { "type": "string" },
+        "endTime": { "type": "string" },
+        "sessionType": { "type": "string", "enum": ["LECTURE", "STUDY", "EXAM_PREP"] },
+        "reminderEnabled": { "type": "boolean" },
+        "completed": { "type": "boolean" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "courseName", "dayOfWeek", "startTime", "endTime", "sessionType", "reminderEnabled", "completed", "notes", "createdAt", "updatedAt"]
+    },
+    "NewsSource": {
+      "title": "NewsSource",
+      "description": "User-defined university or institution news source.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "institutionName": { "type": "string" },
+        "feedUrl": { "type": "string" },
+        "alertKeywords": { "type": "array" },
+        "alertsEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "institutionName", "feedUrl", "alertKeywords", "alertsEnabled", "createdAt", "updatedAt"]
+    },
+    "NewsArticle": {
+      "title": "NewsArticle",
+      "description": "Fetched university news article with importance flag.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "institutionName": { "type": "string" },
+        "title": { "type": "string" },
+        "summary": { "type": "string" },
+        "articleUrl": { "type": "string" },
+        "publishedLabel": { "type": "string" },
+        "important": { "type": "boolean" },
+        "bookmarked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "sourceId", "institutionName", "title", "summary", "articleUrl", "publishedLabel", "important", "bookmarked", "createdAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Synced user preferences including night reading mode and encryption verifier.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "nightReadingMode": { "type": "boolean" },
+        "readingFontScale": { "type": "number" },
+        "e2eeEnabled": { "type": "boolean" },
+        "e2eeSalt": { "type": "string" },
+        "e2eeVerifier": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "nightReadingMode", "readingFontScale", "e2eeEnabled", "e2eeSalt", "e2eeVerifier", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/Folder" },
+      "description": "User-owned organized study folders"
+    },
+    "/users/{userId}/lectures/{lectureId}": {
+      "schema": { "$ref": "#/entities/Lecture" },
+      "description": "User-owned transcribed lectures and summaries"
+    },
+    "/users/{userId}/pdfs/{pdfId}": {
+      "schema": { "$ref": "#/entities/CurriculumPdf" },
+      "description": "User-owned curriculum PDF library metadata"
+    },
+    "/users/{userId}/studySessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/StudySession" },
+      "description": "User-owned lecture timetable and study schedule sessions"
+    },
+    "/users/{userId}/newsSources/{sourceId}": {
+      "schema": { "$ref": "#/entities/NewsSource" },
+      "description": "User-configured university/institution news feeds"
+    },
+    "/users/{userId}/newsArticles/{articleId}": {
+      "schema": { "$ref": "#/entities/NewsArticle" },
+      "description": "Synced important and bookmarked campus news articles"
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Synced user reading mode and encryption settings"
+    }
+  }
+}
