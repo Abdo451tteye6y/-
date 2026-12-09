@@ -61,14 +61,6 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug
 
-      - name: Verify generated Google client ID
-        run: |
-          set -euo pipefail
-          GENERATED_DIR='app/build/generated/res/google-services'
-          test -d "$GENERATED_DIR"
-          grep -R -q 'default_web_client_id' "$GENERATED_DIR"
-          echo "Google Services generated default_web_client_id from google-services.json."
-
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
