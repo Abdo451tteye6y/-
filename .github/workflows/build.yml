@@ -17,26 +17,54 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
+      - name: Restore stable debug signing key
+        uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: rafiq-debug-keystore-v1
+
+      - name: Prepare signing key and verify Firebase OAuth config
+        run: |
+          set -euo pipefail
+
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Rafiq Debug,O=Rafiq,C=EG"
+          fi
+
+          test -s app/google-services.json
+          WEB_CLIENT_ID="$(jq -r '[.client[].oauth_client[]? | select(.client_type == 3) | .client_id][0] // empty' app/google-services.json)"
+          if [ -z "$WEB_CLIENT_ID" ]; then
+            echo "::error::google-services.json has no Web OAuth client (client_type 3). Configure Google sign-in in Firebase and download the updated file."
+            exit 1
+          fi
+
+          echo "Firebase Web OAuth client is configured."
+          echo "Debug signing certificate SHA-1:"
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -i "SHA1:"
+      
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '9.3.1'
 
-      - name: Generate dummy debug.keystore and Firebase config if missing
-        run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
-          mkdir -p app/src/main/res/values
-          cat << 'EOF' > app/src/main/res/values/firebase_fallback.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <string name="default_web_client_id" translatable="false">000000000000-placeholder.apps.googleusercontent.com</string>
-          </resources>
-          EOF
-
       - name: Build Debug APK
         run: gradle assembleDebug
+
+      - name: Verify generated Google client ID
+        run: |
+          set -euo pipefail
+          GENERATED='app/build/generated/res/google-services/debug/values/values.xml'
+          test -s "$GENERATED"
+          grep -q 'name="default_web_client_id"' "$GENERATED"
+          echo "Real default_web_client_id was generated from google-services.json."
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
