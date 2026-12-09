@@ -207,7 +207,7 @@ fun AuthScreen(
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
             RafiqLogoMark(
-                modifier = Modifier.size(56.dp),
+                modifier = Modifier.size(52.dp),
                 isThinking = isLoading,
                 showContainer = false
             )

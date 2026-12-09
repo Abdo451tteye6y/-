@@ -160,8 +160,8 @@ fun AudioRecorderBottomSheet(
                 Button(
                     onClick = onStopAndTranscribe,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary
                     ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -171,15 +171,21 @@ fun AudioRecorderBottomSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Stop,
-                        contentDescription = "إنهاء",
+                        contentDescription = "حفظ",
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("إنهاء وتفريغ")
+                    Text("حفظ التسجيل")
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = "يُحفظ التسجيل على جهازك أولاً ويمكنك تشغيله دون إنترنت، ويُفرّغ تلقائياً عند توفر الاتصال.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
         }
     }
 }

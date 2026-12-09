@@ -3,21 +3,20 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,12 +47,8 @@ fun AudioOverviewMiniPlayer(
     if (!playbackState.isActive) return
 
     val turn = playbackState.currentTurn
-    val progress = if (playbackState.turns.isNotEmpty()) {
-        (playbackState.currentIndex + 1).toFloat() / playbackState.turns.size.toFloat()
-    } else {
-        0f
-    }
     val speedLabel = when (playbackState.speed) {
+        1.25f -> "1.25x"
         1.5f -> "1.5x"
         2.0f -> "2x"
         else -> "1x"
@@ -71,21 +66,23 @@ fun AudioOverviewMiniPlayer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     shape = CircleShape,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(34.dp)
                 ) {
-                    Icon(
-                        imageVector = ThinIcons.AudioWave,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(8.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = ThinIcons.AudioWave,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
 
                 Column(
@@ -93,22 +90,22 @@ fun AudioOverviewMiniPlayer(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = turn?.speaker?.ifBlank { playbackState.title } ?: playbackState.title,
+                        text = playbackState.title.ifBlank { turn?.speaker.orEmpty() },
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = turn?.line ?: "",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // Speed toggle pill (1x, 1.5x, 2x)
+                // Speed toggle pill (1x, 1.25x, 1.5x, 2x) with #F4EFE6 control ink
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     shape = RoundedCornerShape(8.dp),
@@ -120,26 +117,33 @@ fun AudioOverviewMiniPlayer(
                 ) {
                     Text(
                         text = speedLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                     )
                 }
 
+                // 10s rewind
                 IconButton(
                     onClick = onSkipPrevious,
-                    enabled = playbackState.currentIndex > 0,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("audio_rewind_10_button")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = "السابق",
+                        imageVector = Icons.Rounded.Replay10,
+                        contentDescription = "ترجيع ١٠ ثوانٍ",
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp)
                     )
                 }
 
+                // Warm Cream (#F4EFE6) Play / Pause control
                 Surface(
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.secondary,
                     shape = CircleShape,
                     modifier = Modifier
                         .size(40.dp)
@@ -147,22 +151,27 @@ fun AudioOverviewMiniPlayer(
                         .clickable(onClick = onTogglePlayPause)
                         .testTag("audio_play_pause_button")
                 ) {
-                    Icon(
-                        imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playbackState.isPlaying) "إيقاف مؤقت" else "تشغيل",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.padding(8.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playbackState.isPlaying) "إيقاف مؤقت" else "تشغيل",
+                            tint = MaterialTheme.colorScheme.onSecondary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
 
+                // 10s forward
                 IconButton(
                     onClick = onSkipNext,
-                    enabled = playbackState.currentIndex < playbackState.turns.lastIndex,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("audio_forward_10_button")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                        contentDescription = "التالي",
+                        imageVector = Icons.Rounded.Forward10,
+                        contentDescription = "تقديم ١٠ ثوانٍ",
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -170,7 +179,7 @@ fun AudioOverviewMiniPlayer(
                 IconButton(
                     onClick = onClose,
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(34.dp)
                         .testTag("audio_close_button")
                 ) {
                     Icon(
@@ -183,7 +192,7 @@ fun AudioOverviewMiniPlayer(
             }
 
             LinearProgressIndicator(
-                progress = { progress },
+                progress = { playbackState.progressFraction },
                 color = MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
                 modifier = Modifier.fillMaxWidth()

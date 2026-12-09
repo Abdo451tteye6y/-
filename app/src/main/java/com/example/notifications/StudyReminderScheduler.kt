@@ -21,6 +21,7 @@ import java.util.Calendar
 object NotificationChannels {
     const val CHANNEL_STUDY = "rafiq_study_reminders"
     const val CHANNEL_NEWS = "rafiq_campus_news"
+    const val CHANNEL_TRANSCRIPTION = "rafiq_transcription_sync"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -39,8 +40,18 @@ object NotificationChannels {
             ).apply {
                 description = "تنبيهات عاجلة بالأخبار المهمة من المؤسسات التعليمية"
             }
+            val transcriptionChannel = NotificationChannel(
+                CHANNEL_TRANSCRIPTION,
+                "مزامنة وتفريغ المحاضرات",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "إشعارات هادئة عند اكتمال تفريغ التسجيلات الصوتية تلقائياً"
+                setSound(null, null)
+                enableVibration(false)
+            }
             manager.createNotificationChannel(studyChannel)
             manager.createNotificationChannel(newsChannel)
+            manager.createNotificationChannel(transcriptionChannel)
         }
     }
 
@@ -79,6 +90,39 @@ object NotificationChannels {
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        NotificationManagerCompat.from(context).notify(notificationId, notification)
+    }
+
+    fun showQuietTranscriptionNotification(
+        context: Context,
+        notificationId: Int,
+        title: String,
+        body: String
+    ) {
+        ensureChannels(context)
+        if (!hasNotificationPermission(context)) return
+
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notificationId,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_TRANSCRIPTION)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()

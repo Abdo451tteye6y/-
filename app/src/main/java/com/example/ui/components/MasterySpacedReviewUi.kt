@@ -92,14 +92,15 @@ fun HomeRapidReviewCard(
     onStartClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("home_rapid_review_card")
-    ) {
+    RafiqAiEntrance(modifier = modifier) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("home_rapid_review_card")
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -112,7 +113,7 @@ fun HomeRapidReviewCard(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "مراجعة سريعة (٣ دقائق)",
+                    text = "مراجعة اليوم (٣ دقائق)",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -128,17 +129,19 @@ fun HomeRapidReviewCard(
             Button(
                 onClick = onStartClick,
                 shape = RoundedCornerShape(12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary
                 ),
                 modifier = Modifier
-                    .height(42.dp)
+                    .height(40.dp)
                     .testTag("start_rapid_review_button")
             ) {
-                Text("ابدأ")
+                Text("ابدأ", style = MaterialTheme.typography.labelLarge)
             }
         }
+    }
     }
 }
 
@@ -214,7 +217,7 @@ fun RapidReviewOverlayDialog(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "مراجعة سريعة (٣ دقائق)",
+                                text = "مراجعة اليوم (٣ دقائق)",
                                 style = MaterialTheme.typography.titleMedium
                             )
                             state.candidate?.title?.let { title ->
@@ -335,6 +338,10 @@ fun RapidReviewOverlayDialog(
 
                             Button(
                                 onClick = onDismiss,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                    contentColor = MaterialTheme.colorScheme.onSecondary
+                                ),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -467,6 +474,10 @@ fun RapidReviewOverlayDialog(
                                             isSubmitted = true
                                         }
                                     },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.secondary,
+                                        contentColor = MaterialTheme.colorScheme.onSecondary
+                                    ),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()

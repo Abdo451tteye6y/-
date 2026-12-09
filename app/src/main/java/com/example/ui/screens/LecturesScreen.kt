@@ -29,6 +29,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,8 +69,11 @@ import androidx.core.content.ContextCompat
 import com.example.data.model.Folder
 import com.example.data.model.Lecture
 import com.example.data.model.LectureSourceType
+import com.example.data.model.LectureTranscriptionStatus
 import com.example.media.AudioRecorderManager
+import com.example.media.RecordedPlaybackState
 import com.example.ui.components.MasteryBadgeChip
+import com.example.ui.components.RafiqAiEntrance
 import com.example.ui.components.RafiqLogoMark
 import com.example.ui.components.ThinIcons
 import com.example.ui.components.formatItemShortDate
@@ -82,11 +88,15 @@ fun LecturesScreen(
     aiTaskState: AiTaskState,
     e2eeEnabled: Boolean,
     isE2eeUnlocked: Boolean,
+    isOnline: Boolean = true,
+    recordedPlaybackState: RecordedPlaybackState = RecordedPlaybackState(),
     onCreateFolder: (String, String) -> Unit,
     onDeleteFolder: (String) -> Unit,
     onProcessAudioFile: (Uri, String, String) -> Unit,
     onProcessRecordedAudio: (java.io.File, Long, String, String) -> Unit,
     onProcessTextLecture: (String, String, String) -> Unit,
+    onTranscribePendingNow: (Lecture) -> Unit = {},
+    onToggleRecordedAudio: (Lecture) -> Unit = {},
     onUnlockE2ee: (String) -> Boolean,
     onDismissAiState: () -> Unit,
     onOpenLecture: (Lecture) -> Unit
@@ -307,9 +317,15 @@ fun LecturesScreen(
                     } else {
                         items(filteredLectures, key = { it.id }) { lecture ->
                             val folderName = folders.firstOrNull { it.id == lecture.folderId }?.name
+                            val isPlayingThis = recordedPlaybackState.activeLectureId == lecture.id &&
+                                recordedPlaybackState.isPlaying
                             LectureSummaryCard(
                                 lecture = lecture,
                                 folderName = folderName,
+                                isOnline = isOnline,
+                                isPlayingAudio = isPlayingThis,
+                                onTranscribeNow = { onTranscribePendingNow(lecture) },
+                                onTogglePlayAudio = { onToggleRecordedAudio(lecture) },
                                 onClick = { onOpenLecture(lecture) }
                             )
                         }
@@ -440,8 +456,8 @@ private fun CaptureLecturePanel(
                 Button(
                     onClick = onStartOrOpenRecorder,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary
                     ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -494,12 +510,13 @@ fun AiStatusBanner(
     state: AiTaskState,
     onDismiss: () -> Unit
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    RafiqAiEntrance {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier.fillMaxWidth()
+        ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 when (state) {
@@ -537,6 +554,7 @@ fun AiStatusBanner(
                 )
             }
         }
+    }
     }
 }
 
@@ -656,6 +674,10 @@ private fun FoldersStrip(
 private fun LectureSummaryCard(
     lecture: Lecture,
     folderName: String?,
+    isOnline: Boolean,
+    isPlayingAudio: Boolean,
+    onTranscribeNow: () -> Unit,
+    onTogglePlayAudio: () -> Unit,
     onClick: () -> Unit
 ) {
     val sourceLabel = when (LectureSourceType.fromRaw(lecture.sourceType)) {
@@ -663,10 +685,22 @@ private fun LectureSummaryCard(
         LectureSourceType.AUDIO_FILE -> "ملف صوتي"
         LectureSourceType.TEXT_NOTE -> "ملاحظة"
     }
+    val status = lecture.transcriptionStatus
+    val isPending = status == LectureTranscriptionStatus.PENDING_TRANSCRIPTION
+    val isTranscribing = status == LectureTranscriptionStatus.TRANSCRIBING
+    val isFailed = status == LectureTranscriptionStatus.FAILED
+
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(
+            1.dp,
+            if (isPending || isTranscribing) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.outline
+            }
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
@@ -684,7 +718,8 @@ private fun LectureSummaryCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f, fill = false)
                 ) {
                     Text(
                         text = lecture.courseName.ifBlank { sourceLabel },
@@ -695,7 +730,9 @@ private fun LectureSummaryCard(
                         Text(
                             text = "• $folderName",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -709,6 +746,86 @@ private fun LectureSummaryCard(
                 }
             }
 
+            if (isPending || isTranscribing || isFailed) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = if (isFailed) {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isFailed) {
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
+                            } else {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
+                            }
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (isTranscribing) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 1.8.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            } else {
+                                Surface(
+                                    color = if (isFailed) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(6.dp)
+                                ) {}
+                            }
+                            Text(
+                                text = when {
+                                    isTranscribing -> "جارٍ التفريغ..."
+                                    isFailed -> "تعذر التفريغ"
+                                    else -> "بانتظار الإنترنت للتفريغ"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isFailed) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
+                            )
+                        }
+                    }
+
+                    if ((isPending || isFailed) && isOnline) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondary,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onTranscribeNow)
+                                .testTag("transcribe_now_${lecture.id}")
+                        ) {
+                            Text(
+                                text = "تفريغ الآن",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSecondary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             Text(
                 text = lecture.title,
                 style = MaterialTheme.typography.titleLarge,
@@ -717,7 +834,10 @@ private fun LectureSummaryCard(
             )
 
             Text(
-                text = lecture.summary.ifBlank { lecture.transcript },
+                text = when {
+                    isFailed && lecture.transcriptionError.isNotBlank() -> lecture.transcriptionError
+                    else -> lecture.summary.ifBlank { lecture.transcript }
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 3,
@@ -725,15 +845,62 @@ private fun LectureSummaryCard(
             )
 
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = formatItemShortDate(lecture.createdAt),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                MasteryBadgeChip(masteryPercent = lecture.masteryPercent)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = formatItemShortDate(lecture.createdAt),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (status == LectureTranscriptionStatus.COMPLETED) {
+                        MasteryBadgeChip(masteryPercent = lecture.masteryPercent)
+                    } else if (lecture.durationSeconds > 0L) {
+                        Text(
+                            text = "• %02d:%02d".format(
+                                lecture.durationSeconds / 60L,
+                                lecture.durationSeconds % 60L
+                            ),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (lecture.localAudioPath.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onTogglePlayAudio)
+                            .testTag("play_offline_audio_${lecture.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isPlayingAudio) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlayingAudio) "إيقاف مؤقت" else "تشغيل التسجيل",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (isPlayingAudio) "إيقاف" else "تشغيل التسجيل",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -783,6 +950,10 @@ private fun CreateFolderDialog(
         confirmButton = {
             Button(
                 onClick = { if (name.isNotBlank()) onConfirm(name, selectedHex) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary
+                ),
                 enabled = name.isNotBlank()
             ) {
                 Text("حفظ")
@@ -831,6 +1002,10 @@ private fun PasteLectureTextDialog(
         confirmButton = {
             Button(
                 onClick = { if (text.isNotBlank()) onSubmit(title, text) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary
+                ),
                 enabled = text.isNotBlank()
             ) {
                 Text("تلخيص")
@@ -867,6 +1042,10 @@ fun UnlockVaultDialog(
         confirmButton = {
             Button(
                 onClick = { onUnlock(passphrase) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary
+                ),
                 enabled = passphrase.length >= 4
             ) {
                 Text("فتح")

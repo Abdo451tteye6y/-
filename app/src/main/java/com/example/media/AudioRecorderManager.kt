@@ -17,7 +17,10 @@ class AudioRecorderManager(private val context: Context) {
 
     fun startRecording(): Result<File> = runCatching {
         stopSilently()
-        val file = File(context.cacheDir, "lecture_rec_${System.currentTimeMillis()}.m4a")
+        val recordingsDir = File(context.applicationContext.filesDir, "offline_recordings").apply {
+            if (!exists()) mkdirs()
+        }
+        val file = File(recordingsDir, "lecture_rec_${System.currentTimeMillis()}.m4a")
         val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             MediaRecorder(context)
         } else {

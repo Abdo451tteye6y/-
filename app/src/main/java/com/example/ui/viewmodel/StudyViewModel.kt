@@ -11,15 +11,28 @@ import android.provider.OpenableColumns
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ai.AssistantToolsConfig
+import com.example.data.ai.GeneratedStudySlot
 import com.example.data.ai.GeminiStudyService
+import com.example.data.ai.ToolExecutionResult
+import com.example.data.local.AiModelStore
 import com.example.data.local.LocalFileVault
 import com.example.data.local.LocalPrefsStore
+import com.example.data.local.PendingLectureEntity
+import com.example.data.local.RafiqLocalDatabase
+import com.example.data.model.AiModelOption
+import com.example.data.model.AiProviderType
+import com.example.data.model.AssistantAction
+import com.example.data.model.AssistantActionType
+import com.example.data.model.AssistantChatMessage
 import com.example.data.model.ChatMessage
+import com.example.data.model.CustomAiModelConfig
 import com.example.data.model.CurriculumPdf
 import com.example.data.model.Folder
 import com.example.data.model.Lecture
 import com.example.data.model.LectureReviewState
 import com.example.data.model.LectureSourceType
+import com.example.data.model.LectureTranscriptionStatus
 import com.example.data.model.NewsArticle
 import com.example.data.model.NewsSource
 import com.example.data.model.RapidReviewOverlayState
@@ -31,13 +44,20 @@ import com.example.data.model.SpacedReviewCandidate
 import com.example.data.model.StudyAssistState
 import com.example.data.model.StudySession
 import com.example.data.model.UserPreferences
+import com.example.data.model.formatSessionNotes
 import com.example.data.news.CampusNewsFetcher
 import com.example.data.repository.StudyRepository
+import com.example.data.sync.NetworkConnectivityObserver
+import com.example.data.sync.TranscriptionProcessOutcome
+import com.example.data.sync.TranscriptionQueueCoordinator
 import com.example.media.AudioOverviewPlayer
 import com.example.media.AudioPlaybackState
+import com.example.media.RecordedAudioPlayer
+import com.example.media.RecordedPlaybackState
 import com.example.notifications.NotificationChannels
 import com.example.notifications.StudyReminderScheduler
 import com.example.security.CryptoManager
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -52,7 +72,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import javax.crypto.SecretKey
 import kotlin.math.roundToLong
@@ -80,13 +107,73 @@ class StudyViewModel(
     private val newsFetcher: CampusNewsFetcher,
     private val localVault: LocalFileVault,
     private val localPrefs: LocalPrefsStore,
-    private val appContext: Context
+    private val appContext: Context,
+    private val modelStore: AiModelStore = AiModelStore.getInstance(appContext)
 ) : ViewModel() {
+
+    val customAiModels: StateFlow<List<CustomAiModelConfig>> = modelStore.customModels
+    val availableAiModels: StateFlow<List<AiModelOption>> = modelStore.availableModels
+    val activeAiModel: StateFlow<AiModelOption> = modelStore.activeModel
+
+    fun selectActiveAiModel(modelId: String) {
+        modelStore.selectActiveModel(modelId)
+    }
+
+    fun saveCustomAiModel(
+        existingId: String? = null,
+        displayName: String,
+        providerType: AiProviderType,
+        baseUrl: String,
+        modelId: String,
+        apiKey: String
+    ) {
+        val cleanName = displayName.trim()
+        val cleanModelId = modelId.trim()
+        val cleanKey = apiKey.trim()
+        if (cleanName.isBlank() || cleanModelId.isBlank() || cleanKey.isBlank()) {
+            _snackbarMessage.value = "يرجى إدخال الاسم ومعرف النموذج ومفتاح API."
+            return
+        }
+        modelStore.saveCustomModel(
+            existingId = existingId,
+            displayName = cleanName,
+            providerType = providerType,
+            baseUrl = baseUrl,
+            modelId = cleanModelId,
+            apiKey = cleanKey,
+            activateAfterSave = true
+        )
+        _snackbarMessage.value = "تم حفظ وتفعيل النموذج «$cleanName»"
+    }
+
+    fun deleteCustomAiModel(modelId: String) {
+        modelStore.deleteCustomModel(modelId)
+        _snackbarMessage.value = "تم حذف النموذج المخصص"
+    }
+
+    private val pendingDao = RafiqLocalDatabase.getInstance(appContext).pendingLectureDao()
+    private val recordedPlayer = RecordedAudioPlayer()
+    val recordedPlaybackState: StateFlow<RecordedPlaybackState> = recordedPlayer.state
+
+    val isOnline: StateFlow<Boolean> = NetworkConnectivityObserver.observeOnline(appContext)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = NetworkConnectivityObserver.isCurrentlyOnline(appContext)
+        )
 
     private val unlockedE2eeKey = MutableStateFlow<SecretKey?>(null)
     val isE2eeUnlocked: StateFlow<Boolean> = unlockedE2eeKey
         .map { it != null }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (pendingDao.getActionableForUser(currentUserId).isNotEmpty()) {
+                TranscriptionQueueCoordinator.enqueueAutoSync(appContext)
+            }
+        }
+    }
 
     private fun <T> observeSafe(flow: kotlinx.coroutines.flow.Flow<T>, label: String): StateFlow<SyncState<T>> =
         flow.map<T, SyncState<T>> { SyncState.Ready(it) }
@@ -110,31 +197,97 @@ class StudyViewModel(
 
     private val rawLecturesState = observeSafe(repository.observeLectures(currentUserId), "المحاضرات")
 
+    private val pendingLecturesFlow = pendingDao.observeAllForUser(currentUserId)
+
+    val pendingToSyncedIds: StateFlow<Map<String, String>> = pendingLecturesFlow
+        .map { entities ->
+            entities.filter { it.firestoreLectureId.isNotBlank() }
+                .associate { it.localId to it.firestoreLectureId }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+
     val lecturesState: StateFlow<SyncState<List<Lecture>>> = combine(
         rawLecturesState,
-        unlockedE2eeKey
-    ) { state, key ->
+        unlockedE2eeKey,
+        pendingLecturesFlow
+    ) { state, key, localEntities ->
+        val localAudioByFirestoreId = localEntities
+            .filter { it.firestoreLectureId.isNotBlank() && File(it.audioFilePath).exists() }
+            .associate { it.firestoreLectureId to it.audioFilePath }
+
+        val pendingItems = localEntities
+            .filter { it.status != LectureTranscriptionStatus.COMPLETED }
+            .map { entity ->
+                val audioExists = File(entity.audioFilePath).exists()
+                Lecture(
+                    id = entity.localId,
+                    userId = entity.userId,
+                    folderId = entity.folderId,
+                    title = entity.title,
+                    courseName = "تسجيل صوتي",
+                    transcript = when (entity.status) {
+                        LectureTranscriptionStatus.TRANSCRIBING -> "جارٍ تفريغ التسجيل الصوتي بالذكاء الاصطناعي..."
+                        LectureTranscriptionStatus.FAILED -> entity.errorMessage.ifBlank { "تعذر تفريغ التسجيل." }
+                        else -> "التسجيل الصوتي محفوظ على جهازك وبانتظار توفر الإنترنت للتفريغ التلقائي."
+                    },
+                    summary = when (entity.status) {
+                        LectureTranscriptionStatus.TRANSCRIBING -> "جارٍ التحليل والتلخيص ومزامنة المحاضرة..."
+                        LectureTranscriptionStatus.FAILED -> "اضغط «تفريغ الآن» عند توفر الإنترنت لإعادة المحاولة."
+                        else -> "بانتظار الإنترنت للتفريغ — يمكنك تشغيل الصوت الآن دون إنترنت."
+                    },
+                    sourceType = entity.sourceType,
+                    durationSeconds = entity.durationSeconds,
+                    encrypted = false,
+                    createdAt = Timestamp(Date(entity.createdAtMillis)),
+                    updatedAt = Timestamp(Date(entity.updatedAtMillis)),
+                    transcriptionStatus = entity.status,
+                    localAudioPath = if (audioExists) entity.audioFilePath else "",
+                    transcriptionError = entity.errorMessage
+                )
+            }
+
         when (state) {
-            is SyncState.Loading -> SyncState.Loading
-            is SyncState.Error -> state
+            is SyncState.Loading -> {
+                if (pendingItems.isNotEmpty()) SyncState.Ready(pendingItems) else SyncState.Loading
+            }
+            is SyncState.Error -> {
+                if (pendingItems.isNotEmpty()) SyncState.Ready(pendingItems) else state
+            }
             is SyncState.Ready -> {
-                val mapped = state.data.map { lecture ->
-                    if (!lecture.encrypted) lecture
-                    else if (key == null) lecture.copy(
-                        transcript = "المحتوى مقفل. أدخل كلمة المرور للفتح.",
-                        summary = "ملخص مقفل.",
-                        keyPoints = emptyList(),
-                        extraCurricularNotes = emptyList()
-                    ) else lecture.copy(
-                        transcript = CryptoManager.decryptWithKey(lecture.transcript, key).ifBlank { lecture.transcript },
-                        summary = CryptoManager.decryptWithKey(lecture.summary, key).ifBlank { lecture.summary },
-                        keyPoints = lecture.keyPoints.map { CryptoManager.decryptWithKey(it, key).ifBlank { it } },
-                        extraCurricularNotes = lecture.extraCurricularNotes.map {
-                            CryptoManager.decryptWithKey(it, key).ifBlank { it }
-                        }
+                val syncedIds = state.data.map { it.id }.toSet()
+                val visiblePending = pendingItems.filter { p ->
+                    val linkedFirestoreId = localEntities.firstOrNull { it.localId == p.id }?.firestoreLectureId.orEmpty()
+                    linkedFirestoreId.isBlank() || linkedFirestoreId !in syncedIds
+                }
+                val mappedRemote = state.data.map { lecture ->
+                    val localPath = localAudioByFirestoreId[lecture.id].orEmpty()
+                    val decrypted = if (!lecture.encrypted) {
+                        lecture
+                    } else if (key == null) {
+                        lecture.copy(
+                            transcript = "المحتوى مقفل. أدخل كلمة المرور للفتح.",
+                            summary = "ملخص مقفل.",
+                            keyPoints = emptyList(),
+                            extraCurricularNotes = emptyList()
+                        )
+                    } else {
+                        lecture.copy(
+                            transcript = CryptoManager.decryptWithKey(lecture.transcript, key).ifBlank { lecture.transcript },
+                            summary = CryptoManager.decryptWithKey(lecture.summary, key).ifBlank { lecture.summary },
+                            keyPoints = lecture.keyPoints.map { CryptoManager.decryptWithKey(it, key).ifBlank { it } },
+                            extraCurricularNotes = lecture.extraCurricularNotes.map {
+                                CryptoManager.decryptWithKey(it, key).ifBlank { it }
+                            }
+                        )
+                    }
+                    decrypted.copy(
+                        transcriptionStatus = LectureTranscriptionStatus.COMPLETED,
+                        localAudioPath = localPath
                     )
-                }.sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
-                SyncState.Ready(mapped)
+                }
+                val merged = (visiblePending + mappedRemote)
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+                SyncState.Ready(merged)
             }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SyncState.Loading)
@@ -182,15 +335,19 @@ class StudyViewModel(
         localPrefs.nightReadingFlow,
         remotePreferencesState
     ) { localNight, remote ->
-        remote?.nightReadingMode ?: localNight
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
+        val resolved = remote?.nightReadingMode ?: localNight
+        localPrefs.syncNightReadingImmediate(resolved)
+        resolved
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), localPrefs.getNightReadingSync())
 
     val readingFontScale: StateFlow<Float> = combine(
         localPrefs.fontScaleFlow,
         remotePreferencesState
     ) { localScale, remote ->
-        (remote?.readingFontScale ?: localScale).toFloat()
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 1.0f)
+        val resolved = remote?.readingFontScale ?: localScale
+        localPrefs.syncFontScaleImmediate(resolved)
+        resolved.toFloat()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), localPrefs.getFontScaleSync())
 
     private val _aiTaskState = MutableStateFlow<AiTaskState>(AiTaskState.Idle)
     val aiTaskState: StateFlow<AiTaskState> = _aiTaskState.asStateFlow()
@@ -200,6 +357,9 @@ class StudyViewModel(
 
     private val _lectureReviewStates = MutableStateFlow<Map<String, LectureReviewState>>(emptyMap())
     val lectureReviewStates: StateFlow<Map<String, LectureReviewState>> = _lectureReviewStates.asStateFlow()
+
+    private val _pdfReviewStates = MutableStateFlow<Map<String, LectureReviewState>>(emptyMap())
+    val pdfReviewStates: StateFlow<Map<String, LectureReviewState>> = _pdfReviewStates.asStateFlow()
 
     private val audioPlayer = AudioOverviewPlayer(appContext)
     val audioPlaybackState: StateFlow<AudioPlaybackState> = audioPlayer.state
@@ -228,7 +388,9 @@ class StudyViewModel(
         val dueLectures = (lecturesSync as? SyncState.Ready)?.data.orEmpty()
             .filter { lec ->
                 val createdMs = lec.createdAt?.toDate()?.time ?: return@filter false
-                lec.masteryPercent < 80L && (now - createdMs) >= THREE_DAYS_MILLIS
+                lec.transcriptionStatus == LectureTranscriptionStatus.COMPLETED &&
+                    lec.masteryPercent < 80L &&
+                    (now - createdMs) >= THREE_DAYS_MILLIS
             }
             .map { lec ->
                 SpacedReviewCandidate(
@@ -272,6 +434,18 @@ class StudyViewModel(
     private val _isSmartSearching = MutableStateFlow(false)
     val isSmartSearching: StateFlow<Boolean> = _isSmartSearching.asStateFlow()
 
+    private val _assistantMessages = MutableStateFlow<List<AssistantChatMessage>>(emptyList())
+    val assistantMessages: StateFlow<List<AssistantChatMessage>> = _assistantMessages.asStateFlow()
+
+    private val _isAssistantBusy = MutableStateFlow(false)
+    val isAssistantBusy: StateFlow<Boolean> = _isAssistantBusy.asStateFlow()
+
+    private val _pendingImportedSlots = MutableStateFlow<List<GeneratedStudySlot>?>(null)
+    val pendingImportedSlots: StateFlow<List<GeneratedStudySlot>?> = _pendingImportedSlots.asStateFlow()
+
+    private val _isImportingTimetable = MutableStateFlow(false)
+    val isImportingTimetable: StateFlow<Boolean> = _isImportingTimetable.asStateFlow()
+
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
@@ -305,40 +479,149 @@ class StudyViewModel(
 
     fun processRecordedAudio(audioFile: File, durationSeconds: Long, folderId: String, titleHint: String) {
         viewModelScope.launch {
-            _aiTaskState.value = AiTaskState.Busy("جارٍ تفريغ التسجيل الصوتي وتلخيصه بالذكاء الاصطناعي...")
             try {
-                val bytes = withContext(Dispatchers.IO) { audioFile.readBytes() }
-                val analysis = aiService.transcribeAndSummarizeAudio(
-                    audioBytes = bytes,
-                    mimeType = "audio/mp4",
-                    titleHint = titleHint
-                )
-                saveAnalyzedLecture(
+                val storedFile = withContext(Dispatchers.IO) {
+                    val dir = File(appContext.filesDir, "offline_recordings").apply {
+                        if (!exists()) mkdirs()
+                    }
+                    if (audioFile.parentFile?.absolutePath == dir.absolutePath) {
+                        audioFile
+                    } else {
+                        val dest = File(dir, "lecture_rec_${System.currentTimeMillis()}.m4a")
+                        audioFile.copyTo(dest, overwrite = true)
+                        audioFile.delete()
+                        dest
+                    }
+                }
+
+                val now = System.currentTimeMillis()
+                val timeLabel = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(now))
+                val resolvedTitle = titleHint.trim().ifBlank { "تسجيل محاضرة ($timeLabel)" }
+                val localId = "pending_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+
+                val entity = PendingLectureEntity(
+                    localId = localId,
+                    userId = currentUserId,
                     folderId = folderId,
-                    title = analysis.title,
-                    courseName = analysis.courseName,
-                    transcript = analysis.transcript,
-                    summary = analysis.summary,
-                    keyPoints = analysis.keyPoints,
-                    sourceType = LectureSourceType.RECORDING,
-                    durationSeconds = durationSeconds
+                    title = resolvedTitle,
+                    audioFilePath = storedFile.absolutePath,
+                    mimeType = "audio/mp4",
+                    sourceType = LectureSourceType.RECORDING.name,
+                    durationSeconds = durationSeconds,
+                    status = LectureTranscriptionStatus.PENDING_TRANSCRIPTION,
+                    createdAtMillis = now,
+                    updatedAtMillis = now
                 )
-                withContext(Dispatchers.IO) { audioFile.delete() }
-                _aiTaskState.value = AiTaskState.Done("تم تفريغ المحاضرة وحفظها بنجاح")
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Audio transcription timed out", e)
-                _aiTaskState.value = AiTaskState.Error("انتهت مهلة معالجة التسجيل. جرّب تسجيلاً أقصر.")
+                pendingDao.upsert(entity)
+                TranscriptionQueueCoordinator.enqueueAutoSync(appContext)
+
+                val onlineNow = NetworkConnectivityObserver.isCurrentlyOnline(appContext)
+                _snackbarMessage.value = if (onlineNow) {
+                    "تم حفظ التسجيل وجارٍ التفريغ في الخلفية"
+                } else {
+                    "تم حفظ التسجيل محلياً وسيُفرّغ تلقائياً عند توفر الإنترنت"
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Audio transcription failed", e)
-                _aiTaskState.value = AiTaskState.Error(e.localizedMessage ?: "فشل تفريغ التسجيل الصوتي.")
+                Log.e(TAG, "Offline recording queue save failed", e)
+                _snackbarMessage.value = e.localizedMessage ?: "تعذر حفظ التسجيل الصوتي."
             }
         }
     }
 
+    fun transcribePendingLectureNow(lecture: Lecture) {
+        if (!NetworkConnectivityObserver.isCurrentlyOnline(appContext)) {
+            _snackbarMessage.value = "لا يوجد اتصال بالإنترنت حالياً"
+            return
+        }
+        viewModelScope.launch {
+            _aiTaskState.value = AiTaskState.Busy("جارٍ تفريغ المحاضرة «${lecture.title}»...")
+            when (val outcome = TranscriptionQueueCoordinator.processSinglePendingLecture(
+                context = appContext,
+                localId = lecture.id,
+                notifyQuietly = true
+            )) {
+                is TranscriptionProcessOutcome.Completed -> {
+                    _aiTaskState.value = AiTaskState.Done("تم تفريغ «${outcome.finalTitle}» ومزامنتها")
+                }
+                is TranscriptionProcessOutcome.RetryableError -> {
+                    _aiTaskState.value = AiTaskState.Error(outcome.message)
+                }
+                is TranscriptionProcessOutcome.PermanentError -> {
+                    _aiTaskState.value = AiTaskState.Error(outcome.message)
+                }
+            }
+        }
+    }
+
+    fun toggleRecordedAudio(lecture: Lecture) {
+        if (lecture.localAudioPath.isBlank()) {
+            _snackbarMessage.value = "لا يوجد ملف صوتي محلي لهذه المحاضرة"
+            return
+        }
+        audioPlayer.stopAndClose()
+        recordedPlayer.togglePlay(lecture.id, lecture.title, lecture.localAudioPath)
+    }
+
+    fun seekRecordedAudio(positionMs: Long) {
+        recordedPlayer.seekTo(positionMs)
+    }
+
+    fun skipRecordedAudio(deltaMs: Long) {
+        recordedPlayer.skipBy(deltaMs)
+    }
+
+    fun cycleRecordedAudioSpeed() {
+        recordedPlayer.cycleSpeed()
+    }
+
     fun processPickedAudioUri(uri: Uri, folderId: String, titleHint: String) {
         viewModelScope.launch {
+            val onlineNow = NetworkConnectivityObserver.isCurrentlyOnline(appContext)
+            if (!onlineNow) {
+                try {
+                    val (savedFile, mimeType, displayName) = withContext(Dispatchers.IO) {
+                        val resolver = appContext.contentResolver
+                        val mime = resolver.getType(uri) ?: "audio/mpeg"
+                        val name = queryFileName(uri) ?: "محاضرة صوتية"
+                        val dir = File(appContext.filesDir, "offline_recordings").apply {
+                            if (!exists()) mkdirs()
+                        }
+                        val dest = File(dir, "imported_${System.currentTimeMillis()}.m4a")
+                        resolver.openInputStream(uri)?.use { input ->
+                            dest.outputStream().use { output -> input.copyTo(output) }
+                        } ?: throw IllegalStateException("تعذر قراءة الملف الصوتي.")
+                        Triple(dest, mime, name)
+                    }
+                    val now = System.currentTimeMillis()
+                    val resolvedTitle = titleHint.trim().ifBlank { displayName.substringBeforeLast(".") }
+                    val localId = "pending_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                    pendingDao.upsert(
+                        PendingLectureEntity(
+                            localId = localId,
+                            userId = currentUserId,
+                            folderId = folderId,
+                            title = resolvedTitle,
+                            audioFilePath = savedFile.absolutePath,
+                            mimeType = mimeType,
+                            sourceType = LectureSourceType.AUDIO_FILE.name,
+                            durationSeconds = 0L,
+                            status = LectureTranscriptionStatus.PENDING_TRANSCRIPTION,
+                            createdAtMillis = now,
+                            updatedAtMillis = now
+                        )
+                    )
+                    TranscriptionQueueCoordinator.enqueueAutoSync(appContext)
+                    _snackbarMessage.value = "تم حفظ الملف الصوتي محلياً وبانتظار الإنترنت للتفريغ"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _snackbarMessage.value = e.localizedMessage ?: "تعذر حفظ الملف الصوتي."
+                }
+                return@launch
+            }
+
             _aiTaskState.value = AiTaskState.Busy("جارٍ قراءة الملف الصوتي وتفريغه...")
             try {
                 val (bytes, mimeType, displayName) = withContext(Dispatchers.IO) {
@@ -466,6 +749,23 @@ class StudyViewModel(
 
     fun deleteLecture(lectureId: String) {
         viewModelScope.launch {
+            if (recordedPlayer.state.value.activeLectureId == lectureId) {
+                recordedPlayer.stopAndClose()
+            }
+            val pendingEntity = withContext(Dispatchers.IO) {
+                pendingDao.getByLocalId(lectureId) ?: pendingDao.getByFirestoreId(lectureId)
+            }
+            if (pendingEntity != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching { File(pendingEntity.audioFilePath).delete() }
+                    pendingDao.deleteByLocalId(pendingEntity.localId)
+                }
+                if (lectureId == pendingEntity.localId) {
+                    _snackbarMessage.value = "تم حذف التسجيل المحلي"
+                    return@launch
+                }
+            }
+
             repository.deleteLecture(lectureId)
                 .onSuccess { _snackbarMessage.value = "تم حذف المحاضرة" }
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "تعذر حذف المحاضرة" }
@@ -473,6 +773,10 @@ class StudyViewModel(
     }
 
     fun linkAndCompareLectureWithPdf(lecture: Lecture, pdf: CurriculumPdf) {
+        if (lecture.transcriptionStatus != LectureTranscriptionStatus.COMPLETED) {
+            _snackbarMessage.value = "انتظر اكتمال تفريغ المحاضرة قبل مقارنتها بالمنهج"
+            return
+        }
         val current = _itemAssistStates.value[lecture.id] ?: StudyAssistState()
         if (current.isComparingPdf) return
 
@@ -650,6 +954,86 @@ class StudyViewModel(
         }
     }
 
+    fun generateFlashcardsForPdf(pdf: CurriculumPdf) {
+        val current = _pdfReviewStates.value[pdf.id] ?: LectureReviewState()
+        if (current.isGenerating) return
+        _pdfReviewStates.value = _pdfReviewStates.value + (
+            pdf.id to current.copy(isGenerating = true, error = null)
+        )
+        viewModelScope.launch {
+            try {
+                val pdfBytes = withContext(Dispatchers.IO) {
+                    localVault.readDecryptedBytes(pdf.localCacheKey)
+                }
+                val cards = aiService.generateLectureFlashcards(
+                    lectureTitle = pdf.title,
+                    summary = pdf.summary,
+                    transcript = "",
+                    pdfBytes = pdfBytes
+                )
+                val updated = _pdfReviewStates.value[pdf.id] ?: LectureReviewState()
+                _pdfReviewStates.value = _pdfReviewStates.value + (
+                    pdf.id to updated.copy(flashcards = cards, isGenerating = false, error = null)
+                )
+            } catch (e: TimeoutCancellationException) {
+                val updated = _pdfReviewStates.value[pdf.id] ?: LectureReviewState()
+                _pdfReviewStates.value = _pdfReviewStates.value + (
+                    pdf.id to updated.copy(isGenerating = false, error = "انتهت مهلة التوليد")
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val updated = _pdfReviewStates.value[pdf.id] ?: LectureReviewState()
+                _pdfReviewStates.value = _pdfReviewStates.value + (
+                    pdf.id to updated.copy(
+                        isGenerating = false,
+                        error = e.localizedMessage ?: "تعذر توليد البطاقات"
+                    )
+                )
+            }
+        }
+    }
+
+    fun generateQuizForPdf(pdf: CurriculumPdf) {
+        val current = _pdfReviewStates.value[pdf.id] ?: LectureReviewState()
+        if (current.isGenerating) return
+        _pdfReviewStates.value = _pdfReviewStates.value + (
+            pdf.id to current.copy(isGenerating = true, error = null)
+        )
+        viewModelScope.launch {
+            try {
+                val pdfBytes = withContext(Dispatchers.IO) {
+                    localVault.readDecryptedBytes(pdf.localCacheKey)
+                }
+                val questions = aiService.generateLectureQuiz(
+                    lectureTitle = pdf.title,
+                    summary = pdf.summary,
+                    transcript = "",
+                    pdfBytes = pdfBytes
+                )
+                val updated = _pdfReviewStates.value[pdf.id] ?: LectureReviewState()
+                _pdfReviewStates.value = _pdfReviewStates.value + (
+                    pdf.id to updated.copy(quizQuestions = questions, isGenerating = false, error = null)
+                )
+            } catch (e: TimeoutCancellationException) {
+                val updated = _pdfReviewStates.value[pdf.id] ?: LectureReviewState()
+                _pdfReviewStates.value = _pdfReviewStates.value + (
+                    pdf.id to updated.copy(isGenerating = false, error = "انتهت مهلة التوليد")
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val updated = _pdfReviewStates.value[pdf.id] ?: LectureReviewState()
+                _pdfReviewStates.value = _pdfReviewStates.value + (
+                    pdf.id to updated.copy(
+                        isGenerating = false,
+                        error = e.localizedMessage ?: "تعذر توليد الاختبار"
+                    )
+                )
+            }
+        }
+    }
+
     // --- CURRICULUM PDFs & PDF Q&A ---
 
     fun importCurriculumPdf(uri: Uri, folderId: String) {
@@ -819,6 +1203,90 @@ class StudyViewModel(
         }
     }
 
+    fun importTimetableFromMedia(uri: Uri, examGoal: String = "") {
+        if (_isImportingTimetable.value) return
+        _isImportingTimetable.value = true
+        _aiTaskState.value = AiTaskState.Busy("جارٍ قراءة الجدول واستخراج المحاضرات والمواعيد...")
+        viewModelScope.launch {
+            try {
+                val (bytes, mimeType) = withContext(Dispatchers.IO) {
+                    val resolver = appContext.contentResolver
+                    val mime = resolver.getType(uri) ?: "application/pdf"
+                    val data = resolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("تعذر قراءة الملف المحدد.")
+                    data to mime
+                }
+                val slots = aiService.extractStudyScheduleFromAttachment(
+                    textInput = "",
+                    attachmentBytes = bytes,
+                    mimeType = mimeType,
+                    examGoal = examGoal
+                )
+                if (slots.isEmpty()) {
+                    _aiTaskState.value = AiTaskState.Error("لم يتم العثور على مواعيد واضحة داخل الملف.")
+                } else {
+                    _pendingImportedSlots.value = slots
+                    _aiTaskState.value = AiTaskState.Idle
+                }
+            } catch (e: TimeoutCancellationException) {
+                _aiTaskState.value = AiTaskState.Error("انتهت مهلة تحليل ملف الجدول.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Timetable import failed", e)
+                _aiTaskState.value = AiTaskState.Error(e.localizedMessage ?: "تعذر قراءة الجدول الدراسي.")
+            } finally {
+                _isImportingTimetable.value = false
+            }
+        }
+    }
+
+    fun dismissPendingImportedSlots() {
+        _pendingImportedSlots.value = null
+    }
+
+    fun commitImportedTimetable(slots: List<GeneratedStudySlot>) {
+        if (slots.isEmpty()) {
+            _pendingImportedSlots.value = null
+            return
+        }
+        _pendingImportedSlots.value = null
+        viewModelScope.launch {
+            _aiTaskState.value = AiTaskState.Busy("جارٍ حفظ ${slots.size} موعداً في جدولك الدراسي...")
+            var savedCount = 0
+            slots.forEach { slot ->
+                val formattedNotes = formatSessionNotes(slot.room, slot.lecturer, slot.notes)
+                repository.createStudySession(
+                    title = slot.title,
+                    courseName = slot.courseName,
+                    dayOfWeek = slot.dayOfWeek,
+                    startTime = slot.startTime,
+                    endTime = slot.endTime,
+                    sessionType = slot.sessionType,
+                    reminderEnabled = true,
+                    notes = formattedNotes
+                ).onSuccess { newId ->
+                    savedCount++
+                    StudyReminderScheduler.scheduleSessionReminder(
+                        appContext,
+                        StudySession(
+                            id = newId,
+                            title = slot.title,
+                            courseName = slot.courseName,
+                            dayOfWeek = slot.dayOfWeek,
+                            startTime = slot.startTime,
+                            endTime = slot.endTime,
+                            reminderEnabled = true,
+                            completed = false,
+                            notes = formattedNotes
+                        )
+                    )
+                }
+            }
+            _aiTaskState.value = AiTaskState.Done("تم حفظ $savedCount موعداً في جدولك وتفعيل التنبيهات")
+        }
+    }
+
     fun addManualStudySession(
         title: String,
         courseName: String,
@@ -851,13 +1319,57 @@ class StudyViewModel(
                             startTime = startTime,
                             endTime = endTime,
                             reminderEnabled = true,
-                            completed = false
+                            completed = false,
+                            notes = notes
                         )
                     )
                 }
                 _snackbarMessage.value = "تمت إضافة الجلسة لجدولك"
             }.onFailure {
                 _snackbarMessage.value = it.localizedMessage ?: "تعذر حفظ الجلسة"
+            }
+        }
+    }
+
+    fun editStudySession(
+        session: StudySession,
+        title: String,
+        courseName: String,
+        dayOfWeek: Long,
+        startTime: String,
+        endTime: String,
+        sessionType: SessionType,
+        reminderEnabled: Boolean,
+        notes: String
+    ) {
+        viewModelScope.launch {
+            repository.updateStudySession(
+                sessionId = session.id,
+                title = title,
+                courseName = courseName,
+                dayOfWeek = dayOfWeek,
+                startTime = startTime,
+                endTime = endTime,
+                sessionType = sessionType,
+                reminderEnabled = reminderEnabled,
+                notes = notes
+            ).onSuccess {
+                StudyReminderScheduler.scheduleSessionReminder(
+                    appContext,
+                    session.copy(
+                        title = title,
+                        courseName = courseName,
+                        dayOfWeek = dayOfWeek,
+                        startTime = startTime,
+                        endTime = endTime,
+                        sessionType = sessionType.name,
+                        reminderEnabled = reminderEnabled,
+                        notes = notes
+                    )
+                )
+                _snackbarMessage.value = "تم تحديث الموعد"
+            }.onFailure {
+                _snackbarMessage.value = it.localizedMessage ?: "تعذر تحديث الموعد"
             }
         }
     }
@@ -892,6 +1404,354 @@ class StudyViewModel(
         viewModelScope.launch {
             StudyReminderScheduler.cancelSessionReminder(appContext, sessionId)
             repository.deleteStudySession(sessionId)
+        }
+    }
+
+    // --- INTEGRATED AI ASSISTANT CHAT WITH FUNCTION CALLING ---
+
+    fun sendAssistantMessage(text: String, attachmentUri: Uri? = null) {
+        val cleanText = text.trim()
+        if ((cleanText.isEmpty() && attachmentUri == null) || _isAssistantBusy.value) return
+
+        val historySnapshot = _assistantMessages.value
+        _isAssistantBusy.value = true
+
+        viewModelScope.launch {
+            var attachmentBytes: ByteArray? = null
+            var attachmentMimeType: String? = null
+            var attachmentName: String? = null
+
+            try {
+                if (attachmentUri != null) {
+                    val loaded = withContext(Dispatchers.IO) {
+                        val resolver = appContext.contentResolver
+                        val mime = resolver.getType(attachmentUri) ?: "application/octet-stream"
+                        val name = queryFileName(attachmentUri) ?: if (mime.contains("pdf")) "مستند.pdf" else "صورة"
+                        val bytes = resolver.openInputStream(attachmentUri)?.use { it.readBytes() }
+                            ?: throw IllegalStateException("تعذر قراءة الملف المرفق.")
+                        Triple(bytes, mime, name)
+                    }
+                    attachmentBytes = loaded.first
+                    attachmentMimeType = loaded.second
+                    attachmentName = loaded.third
+                }
+
+                val userBubble = AssistantChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    isFromUser = true,
+                    text = cleanText.ifBlank { "حلّل المرفق وساعدني فيه" },
+                    attachmentLabel = attachmentName
+                )
+                val thinkingId = UUID.randomUUID().toString()
+                _assistantMessages.value = historySnapshot + userBubble + AssistantChatMessage(
+                    id = thinkingId,
+                    isFromUser = false,
+                    text = "..."
+                )
+
+                val reply = aiService.chatWithAssistantTools(
+                    history = historySnapshot,
+                    userText = cleanText,
+                    attachmentBytes = attachmentBytes,
+                    attachmentMimeType = attachmentMimeType,
+                    attachmentName = attachmentName,
+                    socraticMode = _socraticMode.value,
+                    onExecuteTool = { toolName, args ->
+                        executeAssistantTool(
+                            toolName = toolName,
+                            args = args,
+                            attachmentUri = attachmentUri,
+                            attachmentBytes = attachmentBytes,
+                            attachmentMimeType = attachmentMimeType,
+                            attachmentName = attachmentName
+                        )
+                    }
+                )
+
+                _assistantMessages.value = _assistantMessages.value.map { msg ->
+                    if (msg.id == thinkingId) {
+                        msg.copy(text = reply.text, actions = reply.actions)
+                    } else {
+                        msg
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                replaceLastAssistantThinking("انتهت مهلة الاتصال بالمساعد الذكي. حاول مرة أخرى.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Assistant chat failed", e)
+                replaceLastAssistantThinking("تعذر تنفيذ الطلب: ${e.localizedMessage ?: "خطأ غير متوقع"}")
+            } finally {
+                _isAssistantBusy.value = false
+            }
+        }
+    }
+
+    fun clearAssistantChat() {
+        if (!_isAssistantBusy.value) {
+            _assistantMessages.value = emptyList()
+        }
+    }
+
+    private fun replaceLastAssistantThinking(errorText: String) {
+        val current = _assistantMessages.value
+        val last = current.lastOrNull()
+        if (last != null && !last.isFromUser && last.text == "...") {
+            _assistantMessages.value = current.dropLast(1) + last.copy(text = errorText)
+        } else {
+            _assistantMessages.value = current + AssistantChatMessage(
+                id = UUID.randomUUID().toString(),
+                isFromUser = false,
+                text = errorText
+            )
+        }
+    }
+
+    private suspend fun executeAssistantTool(
+        toolName: String,
+        args: JSONObject,
+        attachmentUri: Uri?,
+        attachmentBytes: ByteArray?,
+        attachmentMimeType: String?,
+        attachmentName: String?
+    ): ToolExecutionResult {
+        return when (toolName) {
+            AssistantToolsConfig.TOOL_SAVE_TIMETABLE -> {
+                val arr = args.optJSONArray("sessions") ?: JSONArray()
+                var saved = 0
+                val savedTitles = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val title = item.optString("title").trim()
+                        .ifBlank { item.optString("courseName").trim() }
+                    if (title.isEmpty()) continue
+                    val courseName = item.optString("courseName").trim().ifBlank { title }
+                    val dayOfWeek = item.optLong("dayOfWeek", 6L).coerceIn(1L, 7L)
+                    val startTime = item.optString("startTime").trim().ifBlank { "09:00" }
+                    val endTime = item.optString("endTime").trim().ifBlank { "10:30" }
+                    val room = item.optString("room").trim()
+                    val lecturer = item.optString("lecturer").trim()
+                    val notes = formatSessionNotes(room, lecturer, item.optString("notes").trim())
+                    val type = SessionType.fromRaw(item.optString("sessionType", SessionType.LECTURE.name))
+                    repository.createStudySession(
+                        title = title,
+                        courseName = courseName,
+                        dayOfWeek = dayOfWeek,
+                        startTime = startTime,
+                        endTime = endTime,
+                        sessionType = type,
+                        reminderEnabled = true,
+                        notes = notes
+                    ).onSuccess { newId ->
+                        saved++
+                        savedTitles.add(title)
+                        StudyReminderScheduler.scheduleSessionReminder(
+                            appContext,
+                            StudySession(
+                                id = newId,
+                                title = title,
+                                courseName = courseName,
+                                dayOfWeek = dayOfWeek,
+                                startTime = startTime,
+                                endTime = endTime,
+                                sessionType = type.name,
+                                reminderEnabled = true,
+                                completed = false,
+                                notes = notes
+                            )
+                        )
+                    }
+                }
+                val summary = if (saved > 0) {
+                    "تمت إضافة $saved مواعيد إلى الجدول الدراسي (${savedTitles.take(3).joinToString("، ")})"
+                } else {
+                    "لم يتم العثور على مواعيد صالحة للحفظ."
+                }
+                ToolExecutionResult(
+                    responseJson = buildJsonObject {
+                        put("status", if (saved > 0) "ok" else "empty")
+                        put("savedCount", saved)
+                        put("message", summary)
+                    },
+                    action = if (saved > 0) AssistantAction(AssistantActionType.STUDY_PLANNER, summary) else null
+                )
+            }
+
+            AssistantToolsConfig.TOOL_CREATE_STUDY_TASK -> {
+                val title = args.optString("title").trim().ifBlank { "جلسة مذاكرة" }
+                val courseName = args.optString("courseName").trim().ifBlank { title }
+                val dayOfWeek = args.optLong("dayOfWeek", 6L).coerceIn(1L, 7L)
+                val startTime = args.optString("startTime").trim().ifBlank { "18:00" }
+                val endTime = args.optString("endTime").trim().ifBlank { "19:30" }
+                val room = args.optString("room").trim()
+                val lecturer = args.optString("lecturer").trim()
+                val notes = formatSessionNotes(room, lecturer, args.optString("notes").trim())
+                val type = SessionType.fromRaw(args.optString("sessionType", SessionType.STUDY.name))
+                val res = repository.createStudySession(
+                    title = title,
+                    courseName = courseName,
+                    dayOfWeek = dayOfWeek,
+                    startTime = startTime,
+                    endTime = endTime,
+                    sessionType = type,
+                    reminderEnabled = true,
+                    notes = notes
+                )
+                val newId = res.getOrNull()
+                if (newId != null) {
+                    StudyReminderScheduler.scheduleSessionReminder(
+                        appContext,
+                        StudySession(
+                            id = newId,
+                            title = title,
+                            courseName = courseName,
+                            dayOfWeek = dayOfWeek,
+                            startTime = startTime,
+                            endTime = endTime,
+                            sessionType = type.name,
+                            reminderEnabled = true,
+                            completed = false,
+                            notes = notes
+                        )
+                    )
+                }
+                val summary = "تمت إضافة «$title» إلى الجدول الدراسي"
+                ToolExecutionResult(
+                    responseJson = buildJsonObject {
+                        put("status", if (newId != null) "ok" else "error")
+                        put("message", summary)
+                    },
+                    action = if (newId != null) AssistantAction(AssistantActionType.STUDY_PLANNER, summary) else null
+                )
+            }
+
+            AssistantToolsConfig.TOOL_ADD_NEWS_SOURCE -> {
+                val institutionName = args.optString("institutionName").trim()
+                val feedUrl = args.optString("feedUrl").trim().ifBlank { institutionName }
+                val kwArr = args.optJSONArray("alertKeywords") ?: JSONArray()
+                val keywords = (0 until kwArr.length()).mapNotNull { i ->
+                    kwArr.optString(i).trim().takeIf { it.isNotEmpty() }
+                }
+                if (institutionName.isBlank()) {
+                    return ToolExecutionResult(
+                        responseJson = buildJsonObject {
+                            put("status", "error")
+                            put("message", "اسم الجامعة أو المصدر مطلوب")
+                        }
+                    )
+                }
+                val sourceId = repository.createNewsSource(
+                    institutionName = institutionName,
+                    feedUrl = feedUrl,
+                    alertKeywords = keywords,
+                    alertsEnabled = true
+                ).getOrElse { err ->
+                    return ToolExecutionResult(
+                        responseJson = buildJsonObject {
+                            put("status", "error")
+                            put("message", err.localizedMessage ?: "تعذر حفظ المصدر")
+                        }
+                    )
+                }
+                val source = NewsSource(
+                    id = sourceId,
+                    userId = currentUserId,
+                    institutionName = institutionName,
+                    feedUrl = feedUrl,
+                    alertKeywords = keywords,
+                    alertsEnabled = true
+                )
+                val fetchedCount = runCatching { fetchNewsForSourceInternal(source) }.getOrDefault(0)
+                val summary = if (fetchedCount > 0) {
+                    "تم ربط أخبار $institutionName وجلب $fetchedCount خبر جديد"
+                } else {
+                    "تمت إضافة $institutionName إلى مصادر الأخبار"
+                }
+                ToolExecutionResult(
+                    responseJson = buildJsonObject {
+                        put("status", "ok")
+                        put("articlesCount", fetchedCount)
+                        put("message", summary)
+                    },
+                    action = AssistantAction(AssistantActionType.CAMPUS_NEWS, summary)
+                )
+            }
+
+            AssistantToolsConfig.TOOL_SAVE_LECTURE -> {
+                val title = args.optString("title").trim().ifBlank { "محاضرة محفوظة" }
+                val courseName = args.optString("courseName").trim().ifBlank { "مادة عامة" }
+                val summaryText = args.optString("summary").trim()
+                val transcript = args.optString("transcript").trim().ifBlank { summaryText }
+                val kpArr = args.optJSONArray("keyPoints") ?: JSONArray()
+                val keyPoints = (0 until kpArr.length()).mapNotNull { i ->
+                    kpArr.optString(i).trim().takeIf { it.isNotEmpty() }
+                }
+                saveAnalyzedLecture(
+                    folderId = "",
+                    title = title,
+                    courseName = courseName,
+                    transcript = transcript,
+                    summary = summaryText.ifBlank { transcript.take(600) },
+                    keyPoints = keyPoints,
+                    sourceType = LectureSourceType.TEXT_NOTE,
+                    durationSeconds = 0L
+                )
+                val summary = "تم حفظ محاضرة «$title» في المحاضرات"
+                ToolExecutionResult(
+                    responseJson = buildJsonObject {
+                        put("status", "ok")
+                        put("message", summary)
+                    },
+                    action = AssistantAction(AssistantActionType.LECTURES, summary)
+                )
+            }
+
+            AssistantToolsConfig.TOOL_SAVE_PDF -> {
+                if (attachmentBytes == null || attachmentMimeType?.contains("pdf", ignoreCase = true) != true) {
+                    return ToolExecutionResult(
+                        responseJson = buildJsonObject {
+                            put("status", "error")
+                            put("message", "لا يوجد ملف PDF مرفق لحفظه في المكتبة.")
+                        }
+                    )
+                }
+                val fileName = attachmentName ?: "منهج_دراسي.pdf"
+                val title = args.optString("title").trim().ifBlank { fileName.removeSuffix(".pdf") }
+                val summaryText = args.optString("summary").trim()
+                    .ifBlank { "ملف منهج محفوظ من المساعد الذكي ($fileName)" }
+                val pageCount = if (attachmentUri != null) {
+                    withContext(Dispatchers.IO) { countPdfPages(attachmentUri) }
+                } else {
+                    0L
+                }
+                val cacheKey = "pdf_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
+                localVault.saveEncryptedBytes(cacheKey, attachmentBytes).getOrThrow()
+                repository.createPdf(
+                    folderId = "",
+                    title = title,
+                    fileName = fileName,
+                    summary = summaryText,
+                    pageCount = pageCount,
+                    sizeBytes = attachmentBytes.size.toLong(),
+                    localCacheKey = cacheKey
+                ).getOrThrow()
+                val summary = "تم حفظ المنهج «$title» في مكتبة المناهج"
+                ToolExecutionResult(
+                    responseJson = buildJsonObject {
+                        put("status", "ok")
+                        put("message", summary)
+                    },
+                    action = AssistantAction(AssistantActionType.PDFS, summary)
+                )
+            }
+
+            else -> ToolExecutionResult(
+                responseJson = buildJsonObject {
+                    put("status", "error")
+                    put("message", "أداة غير معروفة: $toolName")
+                }
+            )
         }
     }
 
@@ -942,8 +1802,11 @@ class StudyViewModel(
         }
     }
 
-    private suspend fun fetchNewsForSourceInternal(source: NewsSource) {
-        val rawItems = newsFetcher.fetchFromUrl(source.feedUrl).getOrThrow()
+    private suspend fun fetchNewsForSourceInternal(source: NewsSource): Int {
+        val rawItems = newsFetcher.fetchFromUrl(
+            rawUrl = source.feedUrl,
+            fallbackQuery = source.institutionName
+        ).getOrThrow()
         val analyzed = aiService.analyzeUniversityNews(
             institutionName = source.institutionName,
             rawItems = rawItems,
@@ -953,6 +1816,7 @@ class StudyViewModel(
             ?.map { it.title }
             ?.toSet()
             ?: emptySet()
+        var savedCount = 0
         var importantCount = 0
         var latestImportantTitle = ""
         analyzed.forEach { item ->
@@ -966,6 +1830,7 @@ class StudyViewModel(
                     publishedLabel = item.publishedLabel,
                     important = item.important
                 )
+                savedCount++
                 if (item.important) {
                     importantCount++
                     if (latestImportantTitle.isBlank()) latestImportantTitle = item.title
@@ -981,6 +1846,7 @@ class StudyViewModel(
                 body = if (importantCount == 1) latestImportantTitle else "يوجد $importantCount أخبار مهمة جديدة: $latestImportantTitle"
             )
         }
+        return savedCount
     }
 
     fun deleteNewsSource(sourceId: String) {
@@ -1219,6 +2085,7 @@ class StudyViewModel(
         title: String,
         summary: String,
         contentText: String,
+        localCacheKey: String = "",
         forceRegenerate: Boolean = false
     ) {
         val current = _itemAssistStates.value[itemId] ?: StudyAssistState()
@@ -1230,7 +2097,14 @@ class StudyViewModel(
         )
         viewModelScope.launch {
             try {
-                val graph = aiService.generateMindMap(title, summary, contentText)
+                val pdfBytes = if (localCacheKey.isNotBlank()) {
+                    withContext(Dispatchers.IO) {
+                        localVault.readDecryptedBytes(localCacheKey)
+                    }
+                } else {
+                    null
+                }
+                val graph = aiService.generateMindMap(title, summary, contentText, pdfBytes)
                 val latest = _itemAssistStates.value[itemId] ?: StudyAssistState()
                 _itemAssistStates.value = _itemAssistStates.value + (
                     itemId to latest.copy(isGeneratingMindMap = false, mindMap = graph)
@@ -1388,6 +2262,7 @@ class StudyViewModel(
 
     override fun onCleared() {
         audioPlayer.release()
+        recordedPlayer.release()
         super.onCleared()
     }
 

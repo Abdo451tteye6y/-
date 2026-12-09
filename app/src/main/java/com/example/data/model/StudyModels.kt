@@ -3,6 +3,7 @@ package com.example.data.model
 import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
@@ -15,6 +16,13 @@ enum class LectureSourceType {
         fun fromRaw(raw: String): LectureSourceType =
             entries.firstOrNull { it.name == raw } ?: TEXT_NOTE
     }
+}
+
+object LectureTranscriptionStatus {
+    const val PENDING_TRANSCRIPTION = "PENDING_TRANSCRIPTION"
+    const val TRANSCRIBING = "TRANSCRIBING"
+    const val FAILED = "FAILED"
+    const val COMPLETED = "COMPLETED"
 }
 
 enum class SessionType(val labelAr: String) {
@@ -59,7 +67,10 @@ data class Lecture(
     val extraCurricularNotes: List<String> = emptyList(),
     val masteryPercent: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @get:Exclude val transcriptionStatus: String = LectureTranscriptionStatus.COMPLETED,
+    @get:Exclude val localAudioPath: String = "",
+    @get:Exclude val transcriptionError: String = ""
 )
 
 @Keep
@@ -274,3 +285,74 @@ data class RapidReviewOverlayState(
     val isLoading: Boolean = false,
     val error: String? = null
 )
+
+enum class AssistantActionType(val defaultButtonLabel: String) {
+    STUDY_PLANNER("فتح الجدول الدراسي"),
+    CAMPUS_NEWS("فتح أخبار الجامعة"),
+    LECTURES("فتح المحاضرات"),
+    PDFS("فتح المناهج")
+}
+
+data class AssistantAction(
+    val type: AssistantActionType,
+    val summary: String,
+    val buttonLabel: String = type.defaultButtonLabel
+)
+
+data class AssistantChatMessage(
+    val id: String,
+    val isFromUser: Boolean,
+    val text: String,
+    val attachmentLabel: String? = null,
+    val actions: List<AssistantAction> = emptyList()
+)
+
+data class ParsedSessionNotes(
+    val room: String,
+    val lecturer: String,
+    val extraNotes: String
+)
+
+fun formatSessionNotes(room: String, lecturer: String, extraNotes: String): String {
+    val cleanRoom = room.trim()
+    val cleanLecturer = lecturer.trim()
+    val cleanExtra = extraNotes.trim()
+    val metaParts = buildList {
+        if (cleanRoom.isNotEmpty()) add("القاعة: $cleanRoom")
+        if (cleanLecturer.isNotEmpty()) add("المحاضر: $cleanLecturer")
+    }
+    val meta = metaParts.joinToString(" • ")
+    return when {
+        meta.isNotEmpty() && cleanExtra.isNotEmpty() -> "$meta\n$cleanExtra"
+        meta.isNotEmpty() -> meta
+        else -> cleanExtra
+    }.take(500)
+}
+
+fun parseSessionNotes(rawNotes: String): ParsedSessionNotes {
+    var room = ""
+    var lecturer = ""
+    val extraLines = mutableListOf<String>()
+    rawNotes.lines().forEach { line ->
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return@forEach
+        val segments = trimmed.split(" • ")
+        val remainingSegments = mutableListOf<String>()
+        segments.forEach { seg ->
+            val s = seg.trim()
+            when {
+                s.startsWith("القاعة:") -> room = s.removePrefix("القاعة:").trim()
+                s.startsWith("المحاضر:") -> lecturer = s.removePrefix("المحاضر:").trim()
+                else -> remainingSegments.add(s)
+            }
+        }
+        if (remainingSegments.isNotEmpty()) {
+            extraLines.add(remainingSegments.joinToString(" • "))
+        }
+    }
+    return ParsedSessionNotes(
+        room = room,
+        lecturer = lecturer,
+        extraNotes = extraLines.joinToString("\n")
+    )
+}

@@ -1,6 +1,12 @@
 package com.example.data.ai
 
 import android.util.Log
+import com.example.data.local.AiModelStore
+import com.example.data.model.AiModelOption
+import com.example.data.model.AiProviderType
+import com.example.data.model.AssistantAction
+import com.example.data.model.AssistantChatMessage
+import com.example.data.model.BuiltInAiModels
 import com.example.data.model.ChatMessage
 import com.example.data.model.ExamQuestionItem
 import com.example.data.model.ExamQuestionType
@@ -17,12 +23,14 @@ import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.FunctionResponsePart
 import com.google.firebase.ai.type.GenerationConfig
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -33,6 +41,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -77,7 +86,9 @@ data class GeneratedStudySlot(
     val startTime: String,
     val endTime: String,
     val sessionType: SessionType,
-    val notes: String
+    val notes: String,
+    val room: String = "",
+    val lecturer: String = ""
 )
 
 data class AnalyzedNewsItem(
@@ -88,25 +99,34 @@ data class AnalyzedNewsItem(
     val important: Boolean
 )
 
-class GeminiStudyService {
+private val SYSTEM_INSTRUCTION_DEFAULT =
+    "أنت رفيق، مساعد أكاديمي ذكي يتقن اللغة العربية الفصحى المبسطة والواضحة. " +
+        "اشرح المفاهيم بدقة، لخّص المحاضرات والمناهج بأسلوب منظم، والتزم بالمحتوى المرفق."
+
+private val SYSTEM_INSTRUCTION_SOCRATIC =
+    "أنت رفيق، معلم سقراطي ذكي يتقن اللغة العربية المبسطة والواضحة. " +
+        "قواعد وضع الفهم التدريجي الإلزامية:\n" +
+        "1) يُمنع منعاً باتاً إعطاء الإجابة النهائية أو الحل الكامل للمسألة أو السؤال مباشرة من البداية.\n" +
+        "2) قسّم الموضوع أو المسألة الرياضية أو الهندسية إلى خطوات متسلسلة صغيرة ومنطقية.\n" +
+        "3) اشرح الخطوة الأولى فقط بوضوح مع مثال مبسط أو قريب من الواقع.\n" +
+        "4) إذا أرسل الطالب إجابته أو محاولته، قيّمها بإيجاز وتشجيع ثم انتقل للخطوة التالية فقط.\n" +
+        "5) اختم كل رد دائماً بسؤال توجيهي واحد قصير ومحدد للتحقق من فهم الطالب قبل الانتقال للأمام."
+
+class GeminiStudyService(
+    private val modelStore: AiModelStore? = null,
+    private val byokClient: ByokAiHttpClient = ByokAiHttpClient()
+) {
 
     private val systemPrompt = content {
-        text(
-            "أنت رفيق، مساعد أكاديمي ذكي يتقن اللغة العربية الفصحى المبسطة والواضحة. " +
-                "اشرح المفاهيم بدقة، لخّص المحاضرات والمناهج بأسلوب منظم، والتزم بالمحتوى المرفق."
-        )
+        text(SYSTEM_INSTRUCTION_DEFAULT)
     }
 
     private val socraticSystemPrompt = content {
-        text(
-            "أنت رفيق، معلم سقراطي ذكي يتقن اللغة العربية المبسطة والواضحة. " +
-                "قواعد وضع الفهم التدريجي الإلزامية:\n" +
-                "1) يُمنع منعاً باتاً إعطاء الإجابة النهائية أو الحل الكامل مباشرة من الرسالة الأولى.\n" +
-                "2) قسّم الشرح أو المسألة إلى خطوات منطقية صغيرة ومتدرجة.\n" +
-                "3) اشرح المفهوم أو الخطوة الأولى فقط ببساطة مع مثال عملي أو حياتي قريب للذهن.\n" +
-                "4) إذا أرسل الطالب إجابته أو محاولته، قيّمها بإيجاز وتشجيع ثم انتقل للخطوة المنطقية التالية فقط.\n" +
-                "5) اختم كل رسالة دائماً بسؤال توجيهي واحد قصير ومحدد للتحقق من فهم الطالب قبل الانتقال للخطوة التالية."
-        )
+        text(SYSTEM_INSTRUCTION_SOCRATIC)
+    }
+
+    private fun currentActiveModel(): AiModelOption {
+        return modelStore?.getActiveModelSnapshot() ?: BuiltInAiModels.defaults.first()
     }
 
     private val lectureSchema = Schema.obj(
@@ -141,8 +161,10 @@ class GeminiStudyService {
                         "title" to Schema.string(description = "عنوان جلسة المذاكرة أو المحاضرة"),
                         "courseName" to Schema.string(description = "اسم المادة"),
                         "dayOfWeek" to Schema.integer(description = "رقم اليوم من 1 (الاثنين) إلى 7 (الأحد)"),
-                        "startTime" to Schema.string(description = "وقت البداية بصيغة HH:mm مثل 17:00"),
-                        "endTime" to Schema.string(description = "وقت النهاية بصيغة HH:mm مثل 18:30"),
+                        "startTime" to Schema.string(description = "وقت البداية بصيغة HH:mm مثل 09:00"),
+                        "endTime" to Schema.string(description = "وقت النهاية بصيغة HH:mm مثل 10:30"),
+                        "room" to Schema.string(description = "القاعة أو المدرج أو المعمل، أو نص فارغ إذا لم يُذكر"),
+                        "lecturer" to Schema.string(description = "اسم الدكتور أو المحاضر، أو نص فارغ إذا لم يُذكر"),
                         "sessionType" to Schema.enumeration(
                             values = listOf("LECTURE", "STUDY", "EXAM_PREP"),
                             description = "نوع الجلسة"
@@ -176,7 +198,8 @@ class GeminiStudyService {
         level: ThinkingLevel,
         schema: Schema? = null,
         maxTokens: Int = 4096,
-        instruction: Content = systemPrompt
+        instruction: Content = systemPrompt,
+        tools: List<Tool>? = null
     ): GenerativeModel {
         val config: GenerationConfig = generationConfig {
             thinkingConfig = thinkingConfig {
@@ -191,6 +214,7 @@ class GeminiStudyService {
         return Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = config,
+            tools = tools,
             systemInstruction = instruction
         )
     }
@@ -235,11 +259,11 @@ class GeminiStudyService {
             "cards" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
-                        "front" to Schema.string(description = "سؤال أو مفهوم مختصر على وجه البطاقة بالعربية"),
-                        "back" to Schema.string(description = "إجابة مركزة وواضحة على ظهر البطاقة بالعربية")
+                        "front" to Schema.string(description = "سؤال مختصر أو مصطلح محدد على وجه البطاقة بالعربية"),
+                        "back" to Schema.string(description = "إجابة واضحة أو تعريف مركز على ظهر البطاقة بالعربية")
                     )
                 ),
-                description = "6 بطاقات استذكار تغطي أهم مفاهيم المحاضرة"
+                description = "8 إلى 10 بطاقات استذكار مركزة تغطي أهم مفاهيم المحتوى"
             )
         )
     )
@@ -268,11 +292,11 @@ class GeminiStudyService {
             "dialogue" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
-                        "speaker" to Schema.string(description = "المتحدث: 'المضيف' أو 'الطالب'"),
-                        "line" to Schema.string(description = "جملة منطوقة سلسة باللهجة المصرية المبسطة أو العربية السلسة دون رموز")
+                        "speaker" to Schema.string(description = "المتحدث: 'رفيق' أو 'الطالب'"),
+                        "line" to Schema.string(description = "جملة منطوقة طبيعية ومختصرة بالعربية السلسة بدون أي رموز أو علامات ترقيم معقدة")
                     )
                 ),
-                description = "حوار صوتي سريع من 6 إلى 10 فقرات قصيرة يشرح أهم نقاط الملخص"
+                description = "نص صوتي موجز وطبيعي من 5 إلى 8 فقرات يشرح أهم الخلاصات كزميل مذاكرة ذكي"
             )
         )
     )
@@ -364,10 +388,10 @@ class GeminiStudyService {
     }
 
     private val primaryFlashcardsModel by lazy {
-        createModel(PRIMARY_MODEL, ThinkingLevel.LOW, flashcardsSchema, maxTokens = 4096)
+        createModel(PRIMARY_MODEL, ThinkingLevel.LOW, flashcardsSchema, maxTokens = 6144)
     }
     private val fallbackFlashcardsModel by lazy {
-        createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, flashcardsSchema, maxTokens = 4096)
+        createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, flashcardsSchema, maxTokens = 6144)
     }
 
     private val primaryQuizModel by lazy {
@@ -432,6 +456,9 @@ class GeminiStudyService {
         fallback: GenerativeModel,
         block: suspend (GenerativeModel) -> T
     ): T {
+        if (currentActiveModel().id == BuiltInAiModels.DEFAULT_LITE_ID) {
+            return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        }
         try {
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
@@ -449,8 +476,26 @@ class GeminiStudyService {
     private suspend fun streamStructuredJson(
         primary: GenerativeModel,
         fallback: GenerativeModel,
-        promptContent: Content
+        promptText: String,
+        jsonShapeGuide: String,
+        inlineParts: List<InlineBinaryAttachment> = emptyList()
     ): String {
+        val active = currentActiveModel()
+        if (active.providerType != AiProviderType.FIREBASE_BUILTIN) {
+            val raw = byokClient.generateJson(
+                modelOption = active,
+                systemInstruction = SYSTEM_INSTRUCTION_DEFAULT,
+                jsonFormatGuide = jsonShapeGuide,
+                promptText = promptText,
+                inlineParts = inlineParts
+            )
+            require(raw.isNotBlank()) { "لم يُرجع الذكاء الاصطناعي أي بيانات" }
+            return raw
+        }
+        val promptContent = content {
+            inlineParts.forEach { part -> inlineData(part.bytes, part.mimeType) }
+            if (promptText.isNotBlank()) text(promptText)
+        }
         val jsonText = runWithFallback(primary, fallback) { model ->
             val buffer = StringBuilder()
             model.generateContentStream(promptContent).collect { chunk ->
@@ -470,17 +515,21 @@ class GeminiStudyService {
         require(audioBytes.size <= 20 * 1024 * 1024) {
             "حجم الملف الصوتي يتجاوز الحد المسموح (20 ميجابايت)."
         }
-        val prompt = content {
-            inlineData(audioBytes, mimeType)
-            text(
-                "استمع إلى هذا التسجيل الصوتي للمحاضرة بدقة. " +
-                    "1) فرّغ الكلام بالكامل إلى نص عربي مفهوم ومنقح خالٍ من الحشو (وإذا كانت المحاضرة بلغة أخرى ففرّغها مع توضيح المصطلحات بالعربية). " +
-                    "2) اكتب ملخصاً أكاديمياً منظماً وسهل المذاكرة. " +
-                    "3) استخرج أهم النقاط الرئيسية. " +
-                    if (titleHint.isNotBlank()) "عنوان مقترح من الطالب: $titleHint" else ""
+        val promptText =
+            "استمع إلى هذا التسجيل الصوتي للمحاضرة بدقة. " +
+                "1) فرّغ الكلام بالكامل إلى نص عربي مفهوم ومنقح خالٍ من الحشو (وإذا كانت المحاضرة بلغة أخرى ففرّغها مع توضيح المصطلحات بالعربية). " +
+                "2) اكتب ملخصاً أكاديمياً منظماً وسهل المذاكرة. " +
+                "3) استخرج أهم النقاط الرئيسية. " +
+                if (titleHint.isNotBlank()) "عنوان مقترح من الطالب: $titleHint" else ""
+        val json = JSONObject(
+            streamStructuredJson(
+                primary = primaryLectureModel,
+                fallback = fallbackLectureModel,
+                promptText = promptText,
+                jsonShapeGuide = """{"title": string, "courseName": string, "transcript": string, "summary": string, "keyPoints": [string]}""",
+                inlineParts = listOf(InlineBinaryAttachment(audioBytes, mimeType))
             )
-        }
-        val json = JSONObject(streamStructuredJson(primaryLectureModel, fallbackLectureModel, prompt))
+        )
         val kpArr = json.optJSONArray("keyPoints") ?: JSONArray()
         val keyPoints = (0 until kpArr.length()).mapNotNull { idx ->
             kpArr.optString(idx).takeIf { it.isNotBlank() }
@@ -498,15 +547,19 @@ class GeminiStudyService {
         rawText: String,
         titleHint: String
     ): LectureAnalysisResult {
-        val prompt = content {
-            text(
-                "قم بتحليل وتلخيص نص المحاضرة التالي باللغة العربية مع الحفاظ على النص منقحاً ومفهوماً في حقل transcript، " +
-                    "وكتابة ملخص شامل في summary، واستخراج أهم النقاط في keyPoints.\n" +
-                    (if (titleHint.isNotBlank()) "العنوان المقترح: $titleHint\n" else "") +
-                    "النص:\n$rawText"
+        val promptText =
+            "قم بتحليل وتلخيص نص المحاضرة التالي باللغة العربية مع الحفاظ على النص منقحاً ومفهوماً في حقل transcript، " +
+                "وكتابة ملخص شامل في summary، واستخراج أهم النقاط في keyPoints.\n" +
+                (if (titleHint.isNotBlank()) "العنوان المقترح: $titleHint\n" else "") +
+                "النص:\n$rawText"
+        val json = JSONObject(
+            streamStructuredJson(
+                primary = primaryLectureModel,
+                fallback = fallbackLectureModel,
+                promptText = promptText,
+                jsonShapeGuide = """{"title": string, "courseName": string, "transcript": string, "summary": string, "keyPoints": [string]}"""
             )
-        }
-        val json = JSONObject(streamStructuredJson(primaryLectureModel, fallbackLectureModel, prompt))
+        )
         val kpArr = json.optJSONArray("keyPoints") ?: JSONArray()
         val keyPoints = (0 until kpArr.length()).mapNotNull { idx ->
             kpArr.optString(idx).takeIf { it.isNotBlank() }
@@ -537,24 +590,39 @@ class GeminiStudyService {
         } else {
             ""
         }
-        val contextTurn = content("user") {
-            text(
-                "سياق المحاضرة بعنوان «$lectureTitle»:\n" +
-                    "الملخص:\n$summary\n\n" +
-                    "التفريغ النصي:\n${transcript.take(30_000)}\n\n" +
-                    "أجب عن أسئلة الطالب بدقة وباللغة العربية اعتماداً على محتوى هذه المحاضرة." +
-                    socraticRules
-            )
+        val contextText = "سياق المحاضرة بعنوان «$lectureTitle»:\n" +
+            "الملخص:\n$summary\n\n" +
+            "التفريغ النصي:\n${transcript.take(30_000)}\n\n" +
+            "أجب عن أسئلة الطالب بدقة وباللغة العربية اعتماداً على محتوى هذه المحاضرة." +
+            socraticRules
+        val ackText = if (socraticMode) {
+            "تم استيعاب المحاضرة «$lectureTitle». سأرشدك خطوة بخطوة دون إعطائك الحل النهائي مباشرة، وسأبدأ بأول فكرة مع سؤال قصير للتأكد من فهمك."
+        } else {
+            "تم استيعاب محتوى المحاضرة «$lectureTitle». تفضل بطرح سؤالك."
         }
-        val ackTurn = content("model") {
-            text(
-                if (socraticMode) {
-                    "تم استيعاب المحاضرة «$lectureTitle». سأرشدك خطوة بخطوة دون إعطائك الحل النهائي مباشرة، وسأبدأ بأول فكرة مع سؤال قصير للتأكد من فهمك."
-                } else {
-                    "تم استيعاب محتوى المحاضرة «$lectureTitle». تفضل بطرح سؤالك."
+
+        val active = currentActiveModel()
+        if (active.providerType != AiProviderType.FIREBASE_BUILTIN) {
+            val turns = buildList {
+                add(ByokChatTurn(isFromUser = true, text = contextText))
+                add(ByokChatTurn(isFromUser = false, text = ackText))
+                history.forEach { msg ->
+                    add(ByokChatTurn(isFromUser = msg.isFromUser, text = msg.text))
                 }
-            )
+            }
+            byokClient.streamChat(
+                modelOption = active,
+                systemInstruction = if (socraticMode) SYSTEM_INSTRUCTION_SOCRATIC else SYSTEM_INSTRUCTION_DEFAULT,
+                turns = turns,
+                userQuestion = question
+            ).collect { partial ->
+                emit(partial)
+            }
+            return@flow
         }
+
+        val contextTurn = content("user") { text(contextText) }
+        val ackTurn = content("model") { text(ackText) }
         val chatHistory = buildList {
             add(contextTurn)
             add(ackTurn)
@@ -587,14 +655,18 @@ class GeminiStudyService {
         require(pdfBytes.size <= 20 * 1024 * 1024) {
             "حجم ملف PDF يتجاوز 20 ميجابايت."
         }
-        val prompt = content {
-            inlineData(pdfBytes, "application/pdf")
-            text(
-                "اقرأ هذا المنهج الدراسي المرفق بصيغة PDF ($fileName) واستخرج عنواناً مناسباً باللغة العربية، " +
-                    "وملخصاً واضحاً لمحتوى المنهج، وأبرز الموضوعات والفصول."
+        val promptText =
+            "اقرأ هذا المنهج الدراسي المرفق بصيغة PDF ($fileName) واستخرج عنواناً مناسباً باللغة العربية، " +
+                "وملخصاً واضحاً لمحتوى المنهج مع الإشارة إلى أرقام الصفحات بصيغة [صفحة X] أمام كل محور أو فصل، وأبرز الموضوعات والفصول."
+        val json = JSONObject(
+            streamStructuredJson(
+                primary = primaryPdfModel,
+                fallback = fallbackPdfModel,
+                promptText = promptText,
+                jsonShapeGuide = """{"title": string, "summary": string, "keyTopics": [string]}""",
+                inlineParts = listOf(InlineBinaryAttachment(pdfBytes, "application/pdf"))
             )
-        }
-        val json = JSONObject(streamStructuredJson(primaryPdfModel, fallbackPdfModel, prompt))
+        )
         val topicsArr = json.optJSONArray("keyTopics") ?: JSONArray()
         val topics = (0 until topicsArr.length()).mapNotNull { idx ->
             topicsArr.optString(idx).takeIf { it.isNotBlank() }
@@ -618,33 +690,61 @@ class GeminiStudyService {
             "قواعد وضع الفهم التدريجي الإلزامية:\n" +
                 "1) يُمنع منعاً باتاً إعطاء الإجابة النهائية أو الحل الكامل مباشرة.\n" +
                 "2) قسّم الشرح أو المسألة إلى خطوات منطقية صغيرة، واشرح المفهوم الأول فقط ببساطة مع مثال قريب.\n" +
-                "3) عند الاستناد لصفحة معينة في الـ PDF أضف في نهاية السطر رقم الصفحة بهذه الصيغة: [ص 14].\n" +
+                "3) عند الاستناد لصفحة معينة في الـ PDF أضف في نهاية الجملة رقم الصفحة مباشرة داخل النص بهذه الصيغة: [ص 14] (أرقام إنجليزية فقط داخل القوس).\n" +
                 "4) اختم كل رسالة بسؤال توجيهي واحد قصير للتحقق من فهم الطالب قبل الانتقال للخطوة التالية."
         } else {
             "قواعد الإجابة الصارمة:\n" +
                 "1) أجب مباشرة دون مقدمات أو عبارات ترحيب طويلة.\n" +
                 "2) نظم الإجابة في نقاط مختصرة وواضحة تبدأ بـ «• ».\n" +
-                "3) عند ذكر معلومة من صفحة معينة في ملف الـ PDF، أضف في نهاية النقطة رقم الصفحة بهذه الصيغة الدقيقة: [ص 14] (استخدم الأرقام الإنجليزية فقط داخل القوس مثل [ص 1]، [ص 14])."
+                "3) التزم بتضمين رقم الصفحة الدقيق مباشرة داخل السطر بعد كل معلومة مقتبسة من الـ PDF بهذه الصيغة الدقيقة: [ص 14] (استخدم الأرقام الإنجليزية فقط داخل القوس مثل [ص 1]، [ص 14]، ولا تجمع كل الصفحات في سطر منفصل بالأسفل)."
         }
+
+        val active = currentActiveModel()
+        val attachPdfInline = pdfBytes != null &&
+            pdfBytes.size <= 20 * 1024 * 1024 &&
+            active.providerType != AiProviderType.OPENAI_COMPATIBLE
+        val includeSummaryFallback = !attachPdfInline
+        val contextPromptText = "هذا المنهج الدراسي بعنوان «$pdfTitle».\n" +
+            "حافظ على تتبع أرقام الصفحات ([صفحة X]) عند الرجوع لأي فقرة أو مقطع.\n" +
+            (if (includeSummaryFallback) "الملخص المفهرس بالصفحات:\n$fallbackSummary\n\n" else "") +
+            modeRules
+        val ackText = if (socraticMode) {
+            "أنا جاهز لإرشادك في منهج «$pdfTitle» خطوة بخطوة دون إعطائك الحل النهائي مباشرة."
+        } else {
+            "أنا جاهز للإجابة عن أسئلتك من منهج «$pdfTitle»."
+        }
+
+        if (active.providerType != AiProviderType.FIREBASE_BUILTIN) {
+            val inlineAttachments = if (attachPdfInline && pdfBytes != null) {
+                listOf(InlineBinaryAttachment(pdfBytes, "application/pdf"))
+            } else {
+                emptyList()
+            }
+            val turns = buildList {
+                add(ByokChatTurn(isFromUser = true, text = contextPromptText, inlineParts = inlineAttachments))
+                add(ByokChatTurn(isFromUser = false, text = ackText))
+                history.forEach { msg ->
+                    add(ByokChatTurn(isFromUser = msg.isFromUser, text = msg.text))
+                }
+            }
+            byokClient.streamChat(
+                modelOption = active,
+                systemInstruction = if (socraticMode) SYSTEM_INSTRUCTION_SOCRATIC else SYSTEM_INSTRUCTION_DEFAULT,
+                turns = turns,
+                userQuestion = question
+            ).collect { partial ->
+                emit(partial)
+            }
+            return@flow
+        }
+
         val contextTurn = content("user") {
-            if (pdfBytes != null && pdfBytes.size <= 20 * 1024 * 1024) {
+            if (attachPdfInline && pdfBytes != null) {
                 inlineData(pdfBytes, "application/pdf")
             }
-            text(
-                "هذا المنهج الدراسي بعنوان «$pdfTitle».\n" +
-                    (if (pdfBytes == null) "ملاحظة: ملف PDF غير محفوظ محلياً على هذا الجهاز، اعتمد على الملخص المحفوظ:\n$fallbackSummary\n" else "") +
-                    modeRules
-            )
+            text(contextPromptText)
         }
-        val ackTurn = content("model") {
-            text(
-                if (socraticMode) {
-                    "أنا جاهز لإرشادك في منهج «$pdfTitle» خطوة بخطوة دون إعطائك الحل النهائي مباشرة."
-                } else {
-                    "أنا جاهز للإجابة عن أسئلتك من منهج «$pdfTitle»."
-                }
-            )
-        }
+        val ackTurn = content("model") { text(ackText) }
         val chatHistory = buildList {
             add(contextTurn)
             add(ackTurn)
@@ -673,32 +773,193 @@ class GeminiStudyService {
     suspend fun generateStudySchedule(
         timetableText: String,
         examGoal: String
+    ): List<GeneratedStudySlot> = extractStudyScheduleFromAttachment(
+        textInput = timetableText,
+        attachmentBytes = null,
+        mimeType = null,
+        examGoal = examGoal
+    )
+
+    suspend fun extractStudyScheduleFromAttachment(
+        textInput: String,
+        attachmentBytes: ByteArray?,
+        mimeType: String?,
+        examGoal: String = ""
     ): List<GeneratedStudySlot> {
-        val prompt = content {
-            text(
-                "بناءً على جدول محاضرات الطالب التالي، أنشئ جدول مذاكرة متوازناً وذكياً للأسبوع " +
-                    "(يتضمن محاضراته الأساسية كـ LECTURE وجلسات مذاكرة متباعدة كـ STUDY ومراجعات كـ EXAM_PREP في أوقات الفراغ المناسبة).\n" +
-                    "أيام الأسبوع: 1=الاثنين، 2=الثلاثاء، 3=الأربعاء، 4=الخميس، 5=الجمعة، 6=السبت، 7=الأحد.\n" +
-                    "هدف الطالب: ${examGoal.ifBlank { "تنظيم المذاكرة الأسبوعية دون ضغط" }}\n" +
-                    "جدول المحاضرات المدخل:\n$timetableText"
-            )
+        if (attachmentBytes != null) {
+            require(attachmentBytes.size <= 20 * 1024 * 1024) {
+                "حجم الملف يتجاوز 20 ميجابايت."
+            }
         }
-        val json = JSONObject(streamStructuredJson(primaryScheduleModel, fallbackScheduleModel, prompt))
+        val promptText =
+            "استخرج جميع المحاضرات والحصص وجلسات المذاكرة بدقة من الجدول المرفق أو النص التالي. " +
+                "لكل موعد استخرج: title (اسم المادة أو الحصة)، courseName (اسم المادة)، dayOfWeek (1=الاثنين، 2=الثلاثاء، 3=الأربعاء، 4=الخميس، 5=الجمعة، 6=السبت، 7=الأحد)، " +
+                "startTime و endTime بصيغة HH:mm، و room (القاعة/المدرج/المعمل إن وُجد)، و lecturer (اسم الدكتور/المحاضر إن وُجد)، و sessionType (LECTURE للمحاضرات، STUDY للمذاكرة، EXAM_PREP للمراجعة).\n" +
+                (if (examGoal.isNotBlank()) "ملاحظات أو أولوية الطالب: $examGoal\n" else "") +
+                (if (textInput.isNotBlank()) "النص الإضافي:\n$textInput" else "")
+        val inline = if (attachmentBytes != null && !mimeType.isNullOrBlank()) {
+            listOf(InlineBinaryAttachment(attachmentBytes, mimeType))
+        } else {
+            emptyList()
+        }
+        val json = JSONObject(
+            streamStructuredJson(
+                primary = primaryScheduleModel,
+                fallback = fallbackScheduleModel,
+                promptText = promptText,
+                jsonShapeGuide = """{"sessions": [{"title": string, "courseName": string, "dayOfWeek": int, "startTime": string, "endTime": string, "room": string, "lecturer": string, "sessionType": "LECTURE|STUDY|EXAM_PREP", "notes": string}]}""",
+                inlineParts = inline
+            )
+        )
         val arr = json.optJSONArray("sessions") ?: JSONArray()
         return (0 until arr.length()).mapNotNull { idx ->
             val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
-            val title = obj.optString("title").trim()
+            val title = obj.optString("title").trim().ifBlank { obj.optString("courseName").trim() }
             if (title.isEmpty()) return@mapNotNull null
             GeneratedStudySlot(
                 title = title,
-                courseName = obj.optString("courseName"),
-                dayOfWeek = obj.optLong("dayOfWeek", 1L).coerceIn(1L, 7L),
-                startTime = obj.optString("startTime", "17:00"),
-                endTime = obj.optString("endTime", "18:30"),
+                courseName = obj.optString("courseName").trim().ifBlank { title },
+                dayOfWeek = obj.optLong("dayOfWeek", 6L).coerceIn(1L, 7L),
+                startTime = obj.optString("startTime").trim().ifBlank { "09:00" },
+                endTime = obj.optString("endTime").trim().ifBlank { "10:30" },
                 sessionType = SessionType.fromRaw(obj.optString("sessionType")),
-                notes = obj.optString("notes")
+                notes = obj.optString("notes").trim(),
+                room = obj.optString("room").trim(),
+                lecturer = obj.optString("lecturer").trim()
             )
         }
+    }
+
+    suspend fun chatWithAssistantTools(
+        history: List<AssistantChatMessage>,
+        userText: String,
+        attachmentBytes: ByteArray?,
+        attachmentMimeType: String?,
+        attachmentName: String?,
+        socraticMode: Boolean,
+        onExecuteTool: suspend (name: String, args: JSONObject) -> ToolExecutionResult
+    ): AssistantChatReply {
+        if (attachmentBytes != null) {
+            require(attachmentBytes.size <= 20 * 1024 * 1024) {
+                "حجم المرفق يتجاوز الحد المسموح (20 ميجابايت)."
+            }
+        }
+
+        val instructionText =
+            "أنت «رفيق»، المساعد الأكاديمي الشامل داخل تطبيق الطالب الجامعي.\n" +
+                "قدراتك:\n" +
+                "1) الإجابة عن الأسئلة الدراسية وشرح المفاهيم وحل المسائل وتحليل ملفات PDF والصور المرفقة.\n" +
+                "2) استدعاء الأدوات (Function Calling) تلقائياً عندما يرسل الطالب:\n" +
+                "   - جدولاً دراسياً (نصاً أو PDF أو صورة): استدعِ `${AssistantToolsConfig.TOOL_SAVE_TIMETABLE}` لاستخراج المواد والأيام والأوقات والقاعة والمحاضر وحفظها في الجدول الدراسي.\n" +
+                "   - اسم جامعة/كلية/معهد أو رابط صفحة/موقع أخبار: استدعِ `${AssistantToolsConfig.TOOL_ADD_NEWS_SOURCE}` لإضافته وجلب أخباره فوراً.\n" +
+                "   - نص محاضرة أو طلب حفظ ملخص محاضرة: استدعِ `${AssistantToolsConfig.TOOL_SAVE_LECTURE}`.\n" +
+                "   - ملف PDF مرفق وطلب إضافته للمناهج أو حفظه: استدعِ `${AssistantToolsConfig.TOOL_SAVE_PDF}`.\n" +
+                "   - مهمة مذاكرة أو موعد اختبار أو تذكير: استدعِ `${AssistantToolsConfig.TOOL_CREATE_STUDY_TASK}`.\n" +
+                "3) بعد تنفيذ الأداة، أجب بالعربية بتأكيد واضح ومختصر يذكر ما تم حفظه وأين تم حفظه داخل التطبيق.\n" +
+                (if (socraticMode) {
+                    "\nوضع الفهم التدريجي مفعّل للأسئلة التعليمية: لا تعطِ الحل النهائي فوراً، بل اشرح الخطوة الأولى بمثال بسيط واختم بسؤال توجيهي واحد."
+                } else {
+                    ""
+                })
+
+        val promptBody = buildString {
+            if (!attachmentName.isNullOrBlank()) {
+                append("ملف مرفق: ").append(attachmentName).append('\n')
+            }
+            append(userText.ifBlank { "حلّل المرفق وساعدني في تنظيمه أو فهمه." })
+        }
+
+        val active = currentActiveModel()
+        if (active.providerType != AiProviderType.FIREBASE_BUILTIN) {
+            val byokHistory = history.takeLast(14).map { msg ->
+                val labelPrefix = if (!msg.attachmentLabel.isNullOrBlank()) "[مرفق: ${msg.attachmentLabel}]\n" else ""
+                ByokChatTurn(isFromUser = msg.isFromUser, text = labelPrefix + msg.text)
+            }
+            val inlineParts = if (attachmentBytes != null && !attachmentMimeType.isNullOrBlank()) {
+                listOf(InlineBinaryAttachment(attachmentBytes, attachmentMimeType))
+            } else {
+                emptyList()
+            }
+            return byokClient.runAssistantToolsChat(
+                modelOption = active,
+                systemInstruction = instructionText,
+                turns = byokHistory,
+                userContentText = promptBody,
+                inlineParts = inlineParts,
+                onExecuteTool = onExecuteTool
+            )
+        }
+
+        val assistantInstruction = content { text(instructionText) }
+        val primaryAssistantModel = createModel(
+            modelName = PRIMARY_MODEL,
+            level = ThinkingLevel.LOW,
+            instruction = assistantInstruction,
+            tools = AssistantToolsConfig.assistantTools
+        )
+        val fallbackAssistantModel = createModel(
+            modelName = FALLBACK_MODEL,
+            level = ThinkingLevel.MINIMAL,
+            instruction = assistantInstruction,
+            tools = AssistantToolsConfig.assistantTools
+        )
+
+        val chatHistory = history.takeLast(14).map { msg ->
+            content(if (msg.isFromUser) "user" else "model") {
+                val labelPrefix = if (!msg.attachmentLabel.isNullOrBlank()) "[مرفق: ${msg.attachmentLabel}]\n" else ""
+                text(labelPrefix + msg.text)
+            }
+        }
+
+        val initialUserContent = content("user") {
+            if (attachmentBytes != null && !attachmentMimeType.isNullOrBlank()) {
+                inlineData(attachmentBytes, attachmentMimeType)
+            }
+            text(promptBody)
+        }
+
+        val executedActions = mutableListOf<AssistantAction>()
+        val finalReplyText = runWithFallback(primaryAssistantModel, fallbackAssistantModel) { model ->
+            withTimeout(45_000L) {
+                val chat = model.startChat(history = chatHistory)
+                var response = chat.sendMessage(initialUserContent)
+                var rounds = 0
+                while (response.functionCalls.isNotEmpty() && rounds < 5) {
+                    rounds++
+                    val calls = response.functionCalls
+                    val toolParts = mutableListOf<FunctionResponsePart>()
+                    for (call in calls) {
+                        val argsObj = runCatching {
+                            JSONObject(JsonObject(call.args).toString())
+                        }.getOrDefault(JSONObject())
+                        val exec = onExecuteTool(call.name, argsObj)
+                        exec.action?.let { executedActions.add(it) }
+                        toolParts.add(
+                            FunctionResponsePart(
+                                name = call.name,
+                                response = exec.responseJson,
+                                id = call.id
+                            )
+                        )
+                    }
+                    val functionTurn = Content(role = "user", parts = toolParts.toList())
+                    response = chat.sendMessage(functionTurn)
+                }
+                response.text?.trim().orEmpty()
+            }
+        }
+
+        val resolvedText = finalReplyText.ifBlank {
+            if (executedActions.isNotEmpty()) {
+                executedActions.joinToString("\n") { "• ${it.summary}" }
+            } else {
+                "تمت معالجة طلبك."
+            }
+        }
+        return AssistantChatReply(
+            text = resolvedText,
+            actions = executedActions.distinctBy { "${it.type}_${it.summary}" }
+        )
     }
 
     suspend fun analyzeUniversityNews(
@@ -709,13 +970,17 @@ class GeminiStudyService {
         val itemsText = rawItems.take(12).mapIndexed { index, item ->
             "${index + 1}. العنوان: ${item.title}\nالرابط: ${item.url}\nالتاريخ: ${item.publishedLabel}\nالمقتطف: ${item.description.take(350)}"
         }.joinToString("\n\n")
-        val prompt = content {
-            text(
-                "حلّل الأخبار التالية الواردة من «$institutionName». لخّص كل خبر بالعربية في جملتين، وحدد `important = true` " +
-                    "إذا كان الخبر يتعلق بالاختبارات، الجداول، التسجيل، المنح، القرارات الأكاديمية العاجلة، أو الكلمات المفتاحية: ${alertKeywords.joinToString(", ")}.\n\n$itemsText"
+        val promptText =
+            "حلّل الأخبار التالية الواردة من «$institutionName». لخّص كل خبر بالعربية في جملتين، وحدد `important = true` " +
+                "إذا كان الخبر يتعلق بالاختبارات، الجداول، التسجيل، المنح، القرارات الأكاديمية العاجلة، أو الكلمات المفتاحية: ${alertKeywords.joinToString(", ")}.\n\n$itemsText"
+        val json = JSONObject(
+            streamStructuredJson(
+                primary = primaryNewsModel,
+                fallback = fallbackNewsModel,
+                promptText = promptText,
+                jsonShapeGuide = """{"articles": [{"title": string, "summary": string, "url": string, "publishedLabel": string, "important": boolean}]}"""
             )
-        }
-        val json = JSONObject(streamStructuredJson(primaryNewsModel, fallbackNewsModel, prompt))
+        )
         val arr = json.optJSONArray("articles") ?: JSONArray()
         return (0 until arr.length()).mapNotNull { idx ->
             val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
@@ -735,12 +1000,21 @@ class GeminiStudyService {
         query: String,
         corpusContext: String
     ): String {
-        val prompt = content {
-            text(
-                "بناءً على بيانات الطالب المخزنة أدناه (محاضرات، مناهج، جدول مذاكرة، أخبار)، أجب بسرعة ودقة عن استفسار البحث الذكي التالي:\n" +
-                    "الاستفسار: $query\n\nالبيانات المتاحة:\n${corpusContext.take(24_000)}"
-            )
+        val promptText =
+            "بناءً على بيانات الطالب المخزنة أدناه (محاضرات، مناهج، جدول مذاكرة، أخبار)، أجب بسرعة ودقة عن استفسار البحث الذكي التالي:\n" +
+                "الاستفسار: $query\n\nالبيانات المتاحة:\n${corpusContext.take(24_000)}"
+        val active = currentActiveModel()
+        if (active.providerType != AiProviderType.FIREBASE_BUILTIN) {
+            var latest = ""
+            byokClient.streamChat(
+                modelOption = active,
+                systemInstruction = SYSTEM_INSTRUCTION_DEFAULT,
+                turns = emptyList(),
+                userQuestion = promptText
+            ).collect { chunk -> latest = chunk }
+            return latest
         }
+        val prompt = content { text(promptText) }
         return runWithFallback(primaryChatModel, fallbackChatModel) { model ->
             val buffer = StringBuilder()
             model.generateContentStream(prompt).collect { chunk ->
@@ -753,20 +1027,33 @@ class GeminiStudyService {
     suspend fun generateLectureFlashcards(
         lectureTitle: String,
         summary: String,
-        transcript: String
+        transcript: String,
+        pdfBytes: ByteArray? = null
     ): List<FlashcardItem> {
         val sourceContext = buildString {
-            if (summary.isNotBlank()) append("الملخص:\n$summary\n\n")
+            if (summary.isNotBlank()) append("الملخص:\n${summary.take(5_000)}\n\n")
             if (transcript.isNotBlank()) append("النص:\n${transcript.take(12_000)}")
         }
-        val prompt = content {
-            text(
-                "بناءً على محتوى المحاضرة «$lectureTitle» التالي، أنشئ 6 بطاقات استذكار (Flashcards) مركزة ومختصرة للمراجعة السريعة:\n$sourceContext"
-            )
+        val promptText =
+            "بناءً على «$lectureTitle»، أنشئ 8 إلى 10 بطاقات استذكار (Flashcards) مركزة للمراجعة السريعة: " +
+                "اجعل front سؤالاً مختصراً أو مصطلحاً علمياً واضحاً، واجعل back إجابة مباشرة أو تعريفاً دقيقاً وموجزاً.\n" +
+                sourceContext
+        val inline = if (pdfBytes != null && pdfBytes.size <= 20 * 1024 * 1024) {
+            listOf(InlineBinaryAttachment(pdfBytes, "application/pdf"))
+        } else {
+            emptyList()
         }
-        val json = JSONObject(streamStructuredJson(primaryFlashcardsModel, fallbackFlashcardsModel, prompt))
+        val json = JSONObject(
+            streamStructuredJson(
+                primary = primaryFlashcardsModel,
+                fallback = fallbackFlashcardsModel,
+                promptText = promptText,
+                jsonShapeGuide = """{"cards": [{"front": string, "back": string}]}""",
+                inlineParts = inline
+            )
+        )
         val arr = json.optJSONArray("cards") ?: JSONArray()
-        return (0 until arr.length()).mapNotNull { idx ->
+        return (0 until arr.length()).take(10).mapNotNull { idx ->
             val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
             val front = obj.optString("front").trim()
             val back = obj.optString("back").trim()
@@ -778,18 +1065,31 @@ class GeminiStudyService {
     suspend fun generateLectureQuiz(
         lectureTitle: String,
         summary: String,
-        transcript: String
+        transcript: String,
+        pdfBytes: ByteArray? = null
     ): List<QuizQuestionItem> {
         val sourceContext = buildString {
-            if (summary.isNotBlank()) append("الملخص:\n$summary\n\n")
+            if (summary.isNotBlank()) append("الملخص:\n${summary.take(5_000)}\n\n")
             if (transcript.isNotBlank()) append("النص:\n${transcript.take(12_000)}")
         }
-        val prompt = content {
-            text(
-                "بناءً على محتوى المحاضرة «$lectureTitle» التالي، أنشئ اختباراً دقيقاً من 5 أسئلة اختيار من متعدد (4 خيارات لكل سؤال):\n$sourceContext"
-            )
+        val promptText =
+            "بناءً على «$lectureTitle»، أنشئ اختباراً سريعاً من 5 أسئلة اختيار من متعدد دقيقة (4 خيارات لكل سؤال) " +
+                "مع توضيح موجز في سطر واحد لسبب الإجابة الصحيحة:\n" +
+                sourceContext
+        val inline = if (pdfBytes != null && pdfBytes.size <= 20 * 1024 * 1024) {
+            listOf(InlineBinaryAttachment(pdfBytes, "application/pdf"))
+        } else {
+            emptyList()
         }
-        val json = JSONObject(streamStructuredJson(primaryQuizModel, fallbackQuizModel, prompt))
+        val json = JSONObject(
+            streamStructuredJson(
+                primary = primaryQuizModel,
+                fallback = fallbackQuizModel,
+                promptText = promptText,
+                jsonShapeGuide = """{"questions": [{"question": string, "options": [string, string, string, string], "correctIndex": int, "explanation": string}]}""",
+                inlineParts = inline
+            )
+        )
         val arr = json.optJSONArray("questions") ?: JSONArray()
         return (0 until arr.length()).take(5).mapNotNull { idx ->
             val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
@@ -816,21 +1116,25 @@ class GeminiStudyService {
         keyPoints: List<String>
     ): List<PodcastTurn> {
         val pointsBlock = if (keyPoints.isEmpty()) "" else "\nالنقاط الأساسية:\n" + keyPoints.joinToString("\n• ")
-        val prompt = content {
-            text(
-                "حوّل ملخص موضوع «$title» التالي إلى حوار صوتي ممتع وسريع (Podcast) بين 'المضيف' و'الطالب' باللهجة المصرية المهذبة أو العربية السلسة القريبة للفهم " +
-                    "ليسمعه الطالب في المواصلات دون رموز أو تنسيق ماركداون:\n" +
-                    "${summary.take(5000)}$pointsBlock"
+        val promptText =
+            "حوّل ملخص موضوع «$title» إلى نص صوتي قصير، طبيعي ومباشر بالعربية السلسة يلخّص أهم الأفكار والخلاصات " +
+                "وكأن زميل مذاكرة ذكياً يشرحها لصديقه بوضوح وهدوء، خالياً تماماً من الرموز أو علامات الماركداون أو الحشو:\n" +
+                "${summary.take(5000)}$pointsBlock"
+        val json = JSONObject(
+            streamStructuredJson(
+                primary = primaryPodcastModel,
+                fallback = fallbackPodcastModel,
+                promptText = promptText,
+                jsonShapeGuide = """{"dialogue": [{"speaker": "رفيق", "line": string}]}"""
             )
-        }
-        val json = JSONObject(streamStructuredJson(primaryPodcastModel, fallbackPodcastModel, prompt))
+        )
         val arr = json.optJSONArray("dialogue") ?: JSONArray()
         return (0 until arr.length()).mapNotNull { idx ->
             val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
             val line = obj.optString("line").trim()
             if (line.isEmpty()) return@mapNotNull null
             PodcastTurn(
-                speaker = obj.optString("speaker").ifBlank { if (idx % 2 == 0) "المضيف" else "الطالب" },
+                speaker = obj.optString("speaker").ifBlank { "رفيق" },
                 line = line
             )
         }
@@ -839,16 +1143,27 @@ class GeminiStudyService {
     suspend fun generateMindMap(
         title: String,
         summary: String,
-        contentText: String
+        contentText: String,
+        pdfBytes: ByteArray? = null
     ): MindMapGraph {
-        val prompt = content {
-            text(
-                "أنشئ خريطة ذهنية هيكلية نظيفة ومختصرة لموضوع «$title» تربط المفهوم المركزي (level 0, id='n0') بالفروع الرئيسية (level 1) والتفاصيل المهمة (level 2). " +
-                    "التزم بعناوين قصيرة (2-4 كلمات للعقدة).\n" +
-                    "الملخص:\n${summary.take(3500)}\n${contentText.take(4000)}"
-            )
+        val promptText =
+            "أنشئ خريطة ذهنية هيكلية نظيفة ومختصرة لموضوع «$title» تربط المفهوم المركزي (level 0, id='n0') بالفروع الرئيسية (level 1) والتفاصيل المهمة (level 2). " +
+                "التزم بعناوين قصيرة (2-4 كلمات للعقدة).\n" +
+                "الملخص:\n${summary.take(3500)}\n${contentText.take(4000)}"
+        val inline = if (pdfBytes != null && pdfBytes.size <= 20 * 1024 * 1024) {
+            listOf(InlineBinaryAttachment(pdfBytes, "application/pdf"))
+        } else {
+            emptyList()
         }
-        val json = JSONObject(streamStructuredJson(primaryMindMapModel, fallbackMindMapModel, prompt))
+        val json = JSONObject(
+            streamStructuredJson(
+                primary = primaryMindMapModel,
+                fallback = fallbackMindMapModel,
+                promptText = promptText,
+                jsonShapeGuide = """{"title": string, "nodes": [{"id": string, "label": string, "level": int}], "edges": [{"fromId": string, "toId": string}]}""",
+                inlineParts = inline
+            )
+        )
         val nodesArr = json.optJSONArray("nodes") ?: JSONArray()
         val edgesArr = json.optJSONArray("edges") ?: JSONArray()
         val nodes = (0 until nodesArr.length()).mapNotNull { idx ->
@@ -877,14 +1192,18 @@ class GeminiStudyService {
         summary: String,
         contentText: String
     ): List<ExamQuestionItem> {
-        val prompt = content {
-            text(
-                "بناءً على مادة «$title»، أنشئ اختباراً سريعاً من 5 أسئلة متنوعة (3 أسئلة اختيار من متعدد MCQ بأربعة خيارات، وسؤالين صح/خطأ TRUE_FALSE بخيارين: ['صح', 'خطأ']). " +
-                    "حدد لكل سؤال سبب الإجابة الصحيحة وموضوع السؤال في topicTag.\n" +
-                    "المحتوى:\n${summary.take(4000)}\n${contentText.take(8000)}"
+        val promptText =
+            "بناءً على مادة «$title»، أنشئ اختباراً سريعاً من 5 أسئلة متنوعة (3 أسئلة اختيار من متعدد MCQ بأربعة خيارات، وسؤالين صح/خطأ TRUE_FALSE بخيارين: ['صح', 'خطأ']). " +
+                "حدد لكل سؤال سبب الإجابة الصحيحة وموضوع السؤال في topicTag.\n" +
+                "المحتوى:\n${summary.take(4000)}\n${contentText.take(8000)}"
+        val json = JSONObject(
+            streamStructuredJson(
+                primary = primaryQuickExamModel,
+                fallback = fallbackQuickExamModel,
+                promptText = promptText,
+                jsonShapeGuide = """{"questions": [{"type": "MCQ|TRUE_FALSE", "question": string, "options": [string], "correctIndex": int, "explanation": string, "topicTag": string}]}"""
             )
-        }
-        val json = JSONObject(streamStructuredJson(primaryQuickExamModel, fallbackQuickExamModel, prompt))
+        )
         val arr = json.optJSONArray("questions") ?: JSONArray()
         return (0 until arr.length()).take(5).mapNotNull { idx ->
             val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
@@ -928,21 +1247,32 @@ class GeminiStudyService {
                 append("ملخص المحاضرة:\n${lectureSummary.take(6_000)}")
             }
         }
-        val prompt = content {
-            if (pdfBytes != null && pdfBytes.size <= 20 * 1024 * 1024) {
-                inlineData(pdfBytes, "application/pdf")
-            }
-            text(
-                "قارن بدقة بين محتوى المحاضرة «$lectureTitle» وبين المنهج المرفق «$pdfTitle».\n" +
-                    (if (pdfBytes == null || pdfBytes.size > 20 * 1024 * 1024) "ملخص المنهج المتاح:\n${pdfSummary.take(8_000)}\n\n" else "") +
-                    "المطلوب فقط: استخرج في extraNotes النقاط والمفاهيم الإضافية، أو الأمثلة العملية، أو تلميحات وتنبيهات الامتحان التي ذكرها المحاضر في المحاضرة ولكنها غير موجودة في ملف الـ PDF.\n" +
-                    "قواعد صارمة:\n" +
-                    "- كل عنصر جملة عربية مركزة ومباشرة (بدون مقدمات أو عبارات تمهيدية).\n" +
-                    "- إذا لم تجد أي إضافات خارج المنهج، أعد مصفوفة فارغة [].\n\n" +
-                    lectureContext
-            )
+        val active = currentActiveModel()
+        val attachPdfInline = pdfBytes != null &&
+            pdfBytes.size <= 20 * 1024 * 1024 &&
+            active.providerType != AiProviderType.OPENAI_COMPATIBLE
+        val promptText =
+            "قارن بدقة بين محتوى المحاضرة «$lectureTitle» وبين المنهج المرفق «$pdfTitle».\n" +
+                (if (!attachPdfInline) "ملخص المنهج المتاح:\n${pdfSummary.take(8_000)}\n\n" else "") +
+                "المطلوب فقط: استخرج في extraNotes النقاط والمفاهيم الإضافية، أو الأمثلة العملية، أو تلميحات وتنبيهات الامتحان التي ذكرها المحاضر في المحاضرة وليست موجودة في ملف الـ PDF.\n" +
+                "قواعد صارمة:\n" +
+                "- كل عنصر جملة عربية مركزة ومباشرة (بدون مقدمات أو عبارات تمهيدية).\n" +
+                "- إذا لم تجد أي إضافات خارج المنهج، أعد مصفوفة فارغة [].\n\n" +
+                lectureContext
+        val inline = if (attachPdfInline && pdfBytes != null) {
+            listOf(InlineBinaryAttachment(pdfBytes, "application/pdf"))
+        } else {
+            emptyList()
         }
-        val json = JSONObject(streamStructuredJson(primaryComparisonModel, fallbackComparisonModel, prompt))
+        val json = JSONObject(
+            streamStructuredJson(
+                primary = primaryComparisonModel,
+                fallback = fallbackComparisonModel,
+                promptText = promptText,
+                jsonShapeGuide = """{"extraNotes": [string]}""",
+                inlineParts = inline
+            )
+        )
         val arr = json.optJSONArray("extraNotes") ?: JSONArray()
         return (0 until arr.length()).take(15).mapNotNull { idx ->
             arr.optString(idx).trim().takeIf { it.isNotEmpty() }
@@ -955,17 +1285,24 @@ class GeminiStudyService {
         contentText: String,
         pdfBytes: ByteArray? = null
     ): List<RapidReviewItem> {
-        val prompt = content {
-            if (pdfBytes != null && pdfBytes.size <= 20 * 1024 * 1024) {
-                inlineData(pdfBytes, "application/pdf")
-            }
-            text(
-                "بناءً على «$title»، أنشئ 3 أسئلة مراجعة سريعة (لجلسة 3 دقائق) مع تلميح بطاقة استذكار لكل سؤال.\n" +
-                    "الملخص:\n${summary.take(3500)}\n" +
-                    (if (contentText.isNotBlank()) "المحتوى:\n${contentText.take(6000)}" else "")
-            )
+        val promptText =
+            "بناءً على «$title»، أنشئ 3 أسئلة مراجعة سريعة (لجلسة 3 دقائق) مع تلميح بطاقة استذكار لكل سؤال.\n" +
+                "الملخص:\n${summary.take(3500)}\n" +
+                (if (contentText.isNotBlank()) "المحتوى:\n${contentText.take(6000)}" else "")
+        val inline = if (pdfBytes != null && pdfBytes.size <= 20 * 1024 * 1024) {
+            listOf(InlineBinaryAttachment(pdfBytes, "application/pdf"))
+        } else {
+            emptyList()
         }
-        val json = JSONObject(streamStructuredJson(primaryRapidReviewModel, fallbackRapidReviewModel, prompt))
+        val json = JSONObject(
+            streamStructuredJson(
+                primary = primaryRapidReviewModel,
+                fallback = fallbackRapidReviewModel,
+                promptText = promptText,
+                jsonShapeGuide = """{"items": [{"cueFront": string, "cueBack": string, "question": string, "options": [string, string, string, string], "correctIndex": int, "explanation": string}]}""",
+                inlineParts = inline
+            )
+        )
         val arr = json.optJSONArray("items") ?: JSONArray()
         return (0 until arr.length()).take(3).mapNotNull { idx ->
             val obj = arr.optJSONObject(idx) ?: return@mapNotNull null

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,6 +50,9 @@ fun SocraticChatComposer(
     inputTestTag: String,
     sendTestTag: String,
     socraticSwitchTestTag: String = "socratic_mode_switch",
+    activeModelName: String = "",
+    isCustomModel: Boolean = false,
+    onModelPillClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val borderColor by animateColorAsState(
@@ -79,25 +83,27 @@ fun SocraticChatComposer(
             .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Sleek compact toggle bar inside the composer
+            // Sleek compact bar: Socratic toggle + Quick Model Switcher Pill
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                    .clickable(
-                        role = Role.Switch,
-                        onClick = { onToggleSocraticMode(!socraticMode) }
-                    )
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
-                    .testTag(socraticSwitchTestTag),
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(
+                            role = Role.Switch,
+                            onClick = { onToggleSocraticMode(!socraticMode) }
+                        )
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                        .testTag(socraticSwitchTestTag),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         imageVector = ThinIcons.Spark,
@@ -111,32 +117,33 @@ fun SocraticChatComposer(
                             fontWeight = if (socraticMode) FontWeight.SemiBold else FontWeight.Medium
                         ),
                         color = labelColor,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    if (socraticMode) {
-                        Text(
-                            text = "• خطوة بخطوة",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Switch(
+                        checked = socraticMode,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            checkedBorderColor = MaterialTheme.colorScheme.primary,
+                            uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                        ),
+                        modifier = Modifier.scale(0.76f)
+                    )
                 }
 
-                Switch(
-                    checked = socraticMode,
-                    onCheckedChange = null,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primary,
-                        checkedBorderColor = MaterialTheme.colorScheme.primary,
-                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                        uncheckedBorderColor = MaterialTheme.colorScheme.outline
-                    ),
-                    modifier = Modifier.scale(0.8f)
-                )
+                if (onModelPillClick != null && activeModelName.isNotBlank()) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    ModelSelectorPill(
+                        activeModelName = activeModelName,
+                        isCustom = isCustomModel,
+                        onClick = onModelPillClick,
+                        modifier = Modifier.widthIn(max = 152.dp)
+                    )
+                }
             }
 
             HorizontalDivider(
@@ -199,7 +206,7 @@ fun SocraticChatComposer(
                             imageVector = ThinIcons.SendArrow,
                             contentDescription = "إرسال",
                             tint = if (value.isNotBlank()) {
-                                MaterialTheme.colorScheme.primary
+                                MaterialTheme.colorScheme.secondary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
@@ -208,6 +215,99 @@ fun SocraticChatComposer(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun SocraticModeToggleBar(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String = "socratic_mode_switch"
+) {
+    val borderColor by animateColorAsState(
+        targetValue = if (enabled) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.52f)
+        } else {
+            MaterialTheme.colorScheme.outline
+        },
+        animationSpec = tween(220),
+        label = "socratic_bar_border"
+    )
+    val labelColor by animateColorAsState(
+        targetValue = if (enabled) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = tween(220),
+        label = "socratic_bar_label"
+    )
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(
+                role = Role.Switch,
+                onClick = { onToggle(!enabled) }
+            )
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = ThinIcons.Spark,
+                    contentDescription = null,
+                    tint = labelColor,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "الفهم التدريجي",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (enabled) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = labelColor,
+                    maxLines = 1
+                )
+                if (enabled) {
+                    Text(
+                        text = "• خطوة بخطوة",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Switch(
+                checked = enabled,
+                onCheckedChange = null,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    checkedBorderColor = MaterialTheme.colorScheme.primary,
+                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                ),
+                modifier = Modifier.scale(0.8f)
+            )
         }
     }
 }

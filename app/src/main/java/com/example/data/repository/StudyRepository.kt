@@ -473,6 +473,47 @@ class StudyRepository(
         }
     }
 
+    suspend fun updateStudySession(
+        sessionId: String,
+        title: String,
+        courseName: String,
+        dayOfWeek: Long,
+        startTime: String,
+        endTime: String,
+        sessionType: SessionType,
+        reminderEnabled: Boolean,
+        notes: String
+    ): Result<Unit> {
+        var path = "users/unauthenticated/studySessions/$sessionId"
+        return try {
+            val uid = requireUserId()
+            require(sessionId.isNotBlank())
+            val cleanTitle = title.trim().take(120)
+            require(cleanTitle.isNotEmpty())
+            val ref = db.collection("users").document(uid).collection("studySessions").document(sessionId)
+            path = ref.path
+            ref.update(
+                mapOf(
+                    "title" to cleanTitle,
+                    "courseName" to courseName.trim().take(100),
+                    "dayOfWeek" to dayOfWeek.coerceIn(1L, 7L),
+                    "startTime" to startTime.trim().take(10).ifBlank { "09:00" },
+                    "endTime" to endTime.trim().take(10).ifBlank { "10:00" },
+                    "sessionType" to sessionType.name,
+                    "reminderEnabled" to reminderEnabled,
+                    "notes" to notes.trim().take(500),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteStudySession(sessionId: String): Result<Unit> =
         deleteDocument("studySessions", sessionId)
 

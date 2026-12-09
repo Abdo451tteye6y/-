@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CurriculumPdf
+import com.example.ui.components.RafiqAiEntrance
 import com.example.ui.components.RafiqLogoMark
 import com.example.ui.components.ThinIcons
 
@@ -156,26 +157,27 @@ fun ExtraCurricularAlertsCard(
 ) {
     if (!isComparing && linkedPdfId.isBlank() && notes.isEmpty() && error == null) return
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .testTag("extracurricular_alerts_card")
-    ) {
+    RafiqAiEntrance(modifier = modifier) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .testTag("extracurricular_alerts_card")
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min)
         ) {
-            // Subtle terracotta side border (mirrors automatically in RTL/LTR)
+            // Subtle #6E85F7 side accent bar (mirrors automatically in RTL/LTR)
             Box(
                 modifier = Modifier
                     .width(3.dp)
                     .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
+                    .background(MaterialTheme.colorScheme.primary)
             )
 
             Column(
@@ -269,6 +271,7 @@ fun ExtraCurricularAlertsCard(
                 }
             }
         }
+    }
     }
 }
 

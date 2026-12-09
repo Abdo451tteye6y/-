@@ -1,7 +1,9 @@
 package com.example
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -59,6 +61,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
@@ -76,8 +80,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ai.GeminiStudyService
+import com.example.data.local.AiModelStore
 import com.example.data.local.LocalFileVault
 import com.example.data.local.LocalPrefsStore
+import com.example.data.model.AssistantActionType
 import com.example.data.model.CurriculumPdf
 import com.example.data.model.Lecture
 import com.example.data.model.LectureReviewState
@@ -91,6 +97,7 @@ import com.example.ui.auth.signOutUser
 import com.example.ui.components.RafiqLogoMark
 import com.example.ui.components.RapidReviewOverlayDialog
 import com.example.ui.components.ThinIcons
+import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.AudioOverviewMiniPlayer
 import com.example.ui.screens.CampusNewsScreen
 import com.example.ui.screens.HomeWorkspaceScreen
@@ -128,6 +135,7 @@ private enum class WorkspaceDestination(
     val icon: ImageVector
 ) {
     HOME("رفيق", ThinIcons.Spark),
+    ASSISTANT("المساعد الذكي", ThinIcons.Spark),
     LECTURES("المحاضرات", ThinIcons.AudioWave),
     PDFS("المناهج", ThinIcons.Document),
     PLANNER("الجدول", ThinIcons.Calendar),
@@ -141,26 +149,91 @@ class MainActivity : ComponentActivity() {
         // STEP 1: Configure App Check with launch intent before any UI or Firebase calls
         configureAppCheck(this, intent)
 
-        enableEdgeToEdge()
+        // STEP 2: Read saved theme & font scale synchronously before setContent to avoid cold-launch flash
+        val syncPrefs = LocalPrefsStore(applicationContext)
+        val initialNightMode = syncPrefs.getNightReadingSync()
+        val initialFontScale = syncPrefs.getFontScaleSync()
+        window.decorView.setBackgroundColor(
+            if (initialNightMode) 0xFF161618.toInt() else 0xFFFAF6EE.toInt()
+        )
+        enableEdgeToEdge(
+            statusBarStyle = if (initialNightMode) {
+                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+            },
+            navigationBarStyle = if (initialNightMode) {
+                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+            }
+        )
+
         setContent {
             val localPrefs = remember(applicationContext) { LocalPrefsStore(applicationContext) }
-            val localNight by localPrefs.nightReadingFlow.collectAsStateWithLifecycle(initialValue = true)
-            val localScale by localPrefs.fontScaleFlow.collectAsStateWithLifecycle(initialValue = 1.0)
+            val localNight by localPrefs.nightReadingFlow.collectAsStateWithLifecycle(initialValue = initialNightMode)
+            val localScale by localPrefs.fontScaleFlow.collectAsStateWithLifecycle(initialValue = initialFontScale.toDouble())
 
             var themeNightOverride by remember { mutableStateOf<Boolean?>(null) }
             var themeScaleOverride by remember { mutableStateOf<Float?>(null) }
+            var showAnimatedSplash by rememberSaveable { mutableStateOf(true) }
+
+            LaunchedEffect(Unit) {
+                kotlinx.coroutines.delay(900L)
+                showAnimatedSplash = false
+            }
 
             RafiqTheme(
                 nightReadingMode = themeNightOverride ?: localNight,
                 readingFontScale = themeScaleOverride ?: localScale.toFloat()
             ) {
-                AppNavigation(
-                    onThemeUpdated = { night, scale ->
-                        themeNightOverride = night
-                        themeScaleOverride = scale
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AppNavigation(
+                        onThemeUpdated = { night, scale ->
+                            themeNightOverride = night
+                            themeScaleOverride = scale
+                        }
+                    )
+                    AnimatedVisibility(
+                        visible = showAnimatedSplash,
+                        enter = fadeIn(tween(150)),
+                        exit = fadeOut(tween(320))
+                    ) {
+                        RafiqSplashOverlay()
                     }
-                )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun RafiqSplashOverlay() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            RafiqLogoMark(
+                modifier = Modifier.size(64.dp),
+                isThinking = true,
+                showContainer = false
+            )
+            Text(
+                text = "رفيق",
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Text(
+                text = "رفيقك الذكي في الدراسة",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -204,14 +277,16 @@ private fun RafiqAuthenticatedShell(
                 val app = checkNotNull(this[APPLICATION_KEY])
                 val databaseId = app.getString(R.string.firestore_database_id)
                 val db = FirebaseFirestore.getInstance(databaseId)
+                val modelStore = AiModelStore.getInstance(app)
                 StudyViewModel(
                     currentUserId = currentUserId,
                     repository = StudyRepository(db),
-                    aiService = GeminiStudyService(),
+                    aiService = GeminiStudyService(modelStore = modelStore),
                     newsFetcher = CampusNewsFetcher(),
                     localVault = LocalFileVault(app),
                     localPrefs = LocalPrefsStore(app),
-                    appContext = app.applicationContext
+                    appContext = app.applicationContext,
+                    modelStore = modelStore
                 )
             }
         }
@@ -230,7 +305,11 @@ private fun RafiqAuthenticatedShell(
     val aiTaskState by viewModel.aiTaskState.collectAsStateWithLifecycle()
     val lectureChats by viewModel.lectureChatMessages.collectAsStateWithLifecycle()
     val lectureReviews by viewModel.lectureReviewStates.collectAsStateWithLifecycle()
+    val pdfReviews by viewModel.pdfReviewStates.collectAsStateWithLifecycle()
     val audioPlaybackState by viewModel.audioPlaybackState.collectAsStateWithLifecycle()
+    val recordedPlaybackState by viewModel.recordedPlaybackState.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val pendingToSyncedIds by viewModel.pendingToSyncedIds.collectAsStateWithLifecycle()
     val itemAssistStates by viewModel.itemAssistStates.collectAsStateWithLifecycle()
     val pdfChats by viewModel.pdfChatMessages.collectAsStateWithLifecycle()
     val isChatStreaming by viewModel.isChatStreaming.collectAsStateWithLifecycle()
@@ -239,6 +318,13 @@ private fun RafiqAuthenticatedShell(
     val rapidReviewState by viewModel.rapidReviewState.collectAsStateWithLifecycle()
     val smartSearchAnswer by viewModel.smartSearchAnswer.collectAsStateWithLifecycle()
     val isSmartSearching by viewModel.isSmartSearching.collectAsStateWithLifecycle()
+    val assistantMessages by viewModel.assistantMessages.collectAsStateWithLifecycle()
+    val isAssistantBusy by viewModel.isAssistantBusy.collectAsStateWithLifecycle()
+    val pendingImportedSlots by viewModel.pendingImportedSlots.collectAsStateWithLifecycle()
+    val isImportingTimetable by viewModel.isImportingTimetable.collectAsStateWithLifecycle()
+    val customAiModels by viewModel.customAiModels.collectAsStateWithLifecycle()
+    val availableAiModels by viewModel.availableAiModels.collectAsStateWithLifecycle()
+    val activeAiModel by viewModel.activeAiModel.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
     LaunchedEffect(nightReadingMode, readingFontScale) {
@@ -267,14 +353,18 @@ private fun RafiqAuthenticatedShell(
     val isAnyAiBusy = (aiTaskState is AiTaskState.Busy) ||
         isChatStreaming ||
         isSmartSearching ||
+        isAssistantBusy ||
+        isImportingTimetable ||
         rapidReviewState.isLoading ||
         itemAssistStates.values.any {
             it.isGeneratingAudio || it.isGeneratingMindMap || it.isGeneratingExam || it.isComparingPdf
         } ||
-        lectureReviews.values.any { it.isGenerating }
+        lectureReviews.values.any { it.isGenerating } ||
+        pdfReviews.values.any { it.isGenerating }
 
-    val openLecture = remember(lecturesList, openLectureId) {
-        lecturesList.firstOrNull { it.id == openLectureId }
+    val openLecture = remember(lecturesList, openLectureId, pendingToSyncedIds) {
+        val resolvedId = pendingToSyncedIds[openLectureId] ?: openLectureId
+        lecturesList.firstOrNull { it.id == resolvedId }
     }
     val openPdf = remember(pdfsList, openPdfId) {
         pdfsList.firstOrNull { it.id == openPdfId }
@@ -316,8 +406,14 @@ private fun RafiqAuthenticatedShell(
                 reviewState = lectureReviews[openLecture.id] ?: LectureReviewState(),
                 assistState = itemAssistStates[openLecture.id] ?: StudyAssistState(),
                 audioPlaybackState = audioPlaybackState,
+                recordedPlaybackState = recordedPlaybackState,
+                isOnline = isOnline,
                 isStreaming = isChatStreaming,
                 socraticMode = socraticMode,
+                availableModels = availableAiModels,
+                activeModel = activeAiModel,
+                onSelectActiveModel = viewModel::selectActiveAiModel,
+                onOpenModelSettings = { showSettingsSheet = true },
                 onToggleSocraticMode = viewModel::setSocraticMode,
                 nightReadingMode = nightReadingMode,
                 onToggleNightReading = { viewModel.setNightReadingMode(!nightReadingMode) },
@@ -339,6 +435,11 @@ private fun RafiqAuthenticatedShell(
                 onSkipAudioNext = viewModel::skipAudioNext,
                 onSkipAudioPrevious = viewModel::skipAudioPrevious,
                 onCloseAudioPlayer = viewModel::stopAudioOverview,
+                onTranscribePendingNow = { viewModel.transcribePendingLectureNow(openLecture) },
+                onToggleRecordedAudio = { viewModel.toggleRecordedAudio(openLecture) },
+                onSeekRecordedAudio = viewModel::seekRecordedAudio,
+                onSkipRecordedAudio = viewModel::skipRecordedAudio,
+                onCycleRecordedAudioSpeed = viewModel::cycleRecordedAudioSpeed,
                 onGenerateMindMap = { force ->
                     viewModel.generateMindMapForItem(
                         itemId = openLecture.id,
@@ -370,13 +471,20 @@ private fun RafiqAuthenticatedShell(
             PdfChatScreen(
                 pdf = openPdf,
                 messages = pdfChats[openPdf.id].orEmpty(),
+                reviewState = pdfReviews[openPdf.id] ?: LectureReviewState(),
                 assistState = itemAssistStates[openPdf.id] ?: StudyAssistState(),
                 audioPlaybackState = audioPlaybackState,
                 isStreaming = isChatStreaming,
                 socraticMode = socraticMode,
+                availableModels = availableAiModels,
+                activeModel = activeAiModel,
+                onSelectActiveModel = viewModel::selectActiveAiModel,
+                onOpenModelSettings = { showSettingsSheet = true },
                 onToggleSocraticMode = viewModel::setSocraticMode,
                 isLocalAvailable = viewModel.isPdfAvailableLocally(openPdf),
                 onAskQuestion = { q -> viewModel.askPdfQuestion(openPdf, q) },
+                onGenerateFlashcards = { viewModel.generateFlashcardsForPdf(openPdf) },
+                onGenerateQuiz = { viewModel.generateQuizForPdf(openPdf) },
                 onRenderPdfPage = { page -> viewModel.renderPdfPageBitmap(openPdf, page) },
                 onListenSummary = {
                     viewModel.startAudioOverview(
@@ -396,6 +504,7 @@ private fun RafiqAuthenticatedShell(
                         title = openPdf.title,
                         summary = openPdf.summary,
                         contentText = "",
+                        localCacheKey = openPdf.localCacheKey,
                         forceRegenerate = force
                     )
                 },
@@ -512,6 +621,10 @@ private fun RafiqAuthenticatedShell(
                                             aiQuickAnswer = smartSearchAnswer,
                                             isSearching = isSmartSearching,
                                             dueReviewCandidate = dueReviewCandidate,
+                                            availableModels = availableAiModels,
+                                            activeModel = activeAiModel,
+                                            onSelectActiveModel = viewModel::selectActiveAiModel,
+                                            onOpenModelSettings = { showSettingsSheet = true },
                                             onStartRapidReview = viewModel::startRapidReview,
                                             onAskSmartPrompt = viewModel::runAiSmartSearch,
                                             onSummarizeText = { text -> viewModel.processLectureText(text, "", "") },
@@ -523,7 +636,28 @@ private fun RafiqAuthenticatedShell(
                                             onOpenLectures = { activeDestination = WorkspaceDestination.LECTURES },
                                             onOpenPlanner = { activeDestination = WorkspaceDestination.PLANNER },
                                             onOpenNews = { activeDestination = WorkspaceDestination.NEWS },
+                                            onOpenAssistant = { activeDestination = WorkspaceDestination.ASSISTANT },
                                             onDismissAiState = viewModel::resetAiTaskState
+                                        )
+                                        WorkspaceDestination.ASSISTANT -> AiAssistantScreen(
+                                            messages = assistantMessages,
+                                            isBusy = isAssistantBusy,
+                                            socraticMode = socraticMode,
+                                            availableModels = availableAiModels,
+                                            activeModel = activeAiModel,
+                                            onSelectActiveModel = viewModel::selectActiveAiModel,
+                                            onOpenModelSettings = { showSettingsSheet = true },
+                                            onToggleSocraticMode = viewModel::setSocraticMode,
+                                            onSendMessage = viewModel::sendAssistantMessage,
+                                            onNavigateAction = { actionType ->
+                                                activeDestination = when (actionType) {
+                                                    AssistantActionType.STUDY_PLANNER -> WorkspaceDestination.PLANNER
+                                                    AssistantActionType.CAMPUS_NEWS -> WorkspaceDestination.NEWS
+                                                    AssistantActionType.LECTURES -> WorkspaceDestination.LECTURES
+                                                    AssistantActionType.PDFS -> WorkspaceDestination.PDFS
+                                                }
+                                            },
+                                            onClearChat = viewModel::clearAssistantChat
                                         )
                                         WorkspaceDestination.LECTURES -> LecturesScreen(
                                             foldersState = foldersState,
@@ -531,11 +665,15 @@ private fun RafiqAuthenticatedShell(
                                             aiTaskState = aiTaskState,
                                             e2eeEnabled = remotePrefs?.e2eeEnabled ?: false,
                                             isE2eeUnlocked = isE2eeUnlocked,
+                                            isOnline = isOnline,
+                                            recordedPlaybackState = recordedPlaybackState,
                                             onCreateFolder = { name, hex -> viewModel.createFolder(name, hex) },
                                             onDeleteFolder = viewModel::deleteFolder,
                                             onProcessAudioFile = viewModel::processPickedAudioUri,
                                             onProcessRecordedAudio = viewModel::processRecordedAudio,
                                             onProcessTextLecture = viewModel::processLectureText,
+                                            onTranscribePendingNow = viewModel::transcribePendingLectureNow,
+                                            onToggleRecordedAudio = viewModel::toggleRecordedAudio,
                                             onUnlockE2ee = viewModel::unlockCloudE2ee,
                                             onDismissAiState = viewModel::resetAiTaskState,
                                             onOpenLecture = { lec -> openLectureId = lec.id }
@@ -552,8 +690,14 @@ private fun RafiqAuthenticatedShell(
                                         WorkspaceDestination.PLANNER -> StudyPlannerScreen(
                                             scheduleState = scheduleState,
                                             aiTaskState = aiTaskState,
+                                            pendingImportedSlots = pendingImportedSlots,
+                                            isImportingTimetable = isImportingTimetable,
                                             onGenerateAiPlan = viewModel::generateAiStudyPlan,
+                                            onImportTimetableUri = { uri -> viewModel.importTimetableFromMedia(uri) },
+                                            onCommitImportedTimetable = viewModel::commitImportedTimetable,
+                                            onDismissImportedTimetable = viewModel::dismissPendingImportedSlots,
                                             onAddManualSession = viewModel::addManualStudySession,
+                                            onEditSession = viewModel::editStudySession,
                                             onToggleCompleted = viewModel::toggleSessionCompleted,
                                             onToggleReminder = viewModel::toggleSessionReminder,
                                             onDeleteSession = viewModel::deleteStudySession,
@@ -610,7 +754,7 @@ private fun RafiqAuthenticatedShell(
                                     modifier = Modifier
                                         .width(268.dp)
                                         .fillMaxHeight()
-                                        .background(MaterialTheme.colorScheme.background)
+                                        .background(MaterialTheme.colorScheme.surface)
                                         .safeDrawingPadding()
                                 )
                                 VerticalDivider(color = MaterialTheme.colorScheme.outline)
@@ -625,7 +769,7 @@ private fun RafiqAuthenticatedShell(
                         drawerState = drawerState,
                         drawerContent = {
                             ModalDrawerSheet(
-                                drawerContainerColor = MaterialTheme.colorScheme.background,
+                                drawerContainerColor = MaterialTheme.colorScheme.surface,
                                 modifier = Modifier.width(292.dp)
                             ) {
                                 RafiqSidebarContent(
@@ -673,10 +817,15 @@ private fun RafiqAuthenticatedShell(
             readingFontScale = readingFontScale,
             e2eeEnabled = remotePrefs?.e2eeEnabled ?: false,
             isE2eeUnlocked = isE2eeUnlocked,
+            customModels = customAiModels,
+            activeModel = activeAiModel,
             onToggleNightReading = viewModel::setNightReadingMode,
             onFontScaleChange = viewModel::setReadingFontScale,
             onEnableE2ee = viewModel::enableCloudE2ee,
             onUnlockE2ee = viewModel::unlockCloudE2ee,
+            onSelectActiveModel = viewModel::selectActiveAiModel,
+            onSaveCustomModel = viewModel::saveCustomAiModel,
+            onDeleteCustomModel = viewModel::deleteCustomAiModel,
             onSignOut = {
                 showSettingsSheet = false
                 signOutUser(credentialManager, scope)
@@ -770,6 +919,7 @@ private fun RafiqSidebarContent(
             onClick = onOpenSearch
         )
         listOf(
+            WorkspaceDestination.ASSISTANT,
             WorkspaceDestination.LECTURES,
             WorkspaceDestination.PDFS,
             WorkspaceDestination.PLANNER,

@@ -80,6 +80,8 @@ fun RafiqTheme(
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val bgColorInt = if (nightReadingMode) 0xFF161618.toInt() else 0xFFFAF6EE.toInt()
+            window.decorView.setBackgroundColor(bgColorInt)
             val insetsController = WindowCompat.getInsetsController(window, view)
             insetsController.isAppearanceLightStatusBars = !nightReadingMode
             insetsController.isAppearanceLightNavigationBars = !nightReadingMode

@@ -51,9 +51,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.data.model.AiModelOption
+import com.example.data.model.BuiltInAiModels
 import com.example.data.model.SpacedReviewCandidate
 import com.example.media.AudioRecorderManager
 import com.example.ui.components.HomeRapidReviewCard
+import com.example.ui.components.ModelSelectorPill
+import com.example.ui.components.ModelSwitcherBottomSheet
+import com.example.ui.components.RafiqAiEntrance
 import com.example.ui.components.RafiqLogoMark
 import com.example.ui.components.ThinIcons
 import com.example.ui.viewmodel.AiTaskState
@@ -70,6 +75,10 @@ fun HomeWorkspaceScreen(
     aiQuickAnswer: String?,
     isSearching: Boolean,
     dueReviewCandidate: SpacedReviewCandidate? = null,
+    availableModels: List<AiModelOption> = BuiltInAiModels.defaults,
+    activeModel: AiModelOption = BuiltInAiModels.defaults.first(),
+    onSelectActiveModel: (String) -> Unit = {},
+    onOpenModelSettings: () -> Unit = {},
     onStartRapidReview: (SpacedReviewCandidate) -> Unit = {},
     onAskSmartPrompt: (String) -> Unit,
     onSummarizeText: (String) -> Unit,
@@ -79,11 +88,13 @@ fun HomeWorkspaceScreen(
     onOpenLectures: () -> Unit,
     onOpenPlanner: () -> Unit,
     onOpenNews: () -> Unit,
+    onOpenAssistant: () -> Unit = {},
     onDismissAiState: () -> Unit
 ) {
     val context = LocalContext.current
     val recorder = remember(context) { AudioRecorderManager(context) }
     var promptText by remember { mutableStateOf("") }
+    var showModelSwitcher by remember { mutableStateOf(false) }
     var isRecording by remember { mutableStateOf(false) }
     var isPaused by remember { mutableStateOf(false) }
     var showRecorderSheet by remember { mutableStateOf(false) }
@@ -187,22 +198,45 @@ fun HomeWorkspaceScreen(
             }
 
             if (aiTaskState !is AiTaskState.Idle) {
-                AiStatusBanner(state = aiTaskState, onDismiss = onDismissAiState)
+                RafiqAiEntrance {
+                    AiStatusBanner(state = aiTaskState, onDismiss = onDismissAiState)
+                }
             }
 
             if (!aiQuickAnswer.isNullOrBlank() || isSearching) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = if (isSearching) "جارٍ التفكير..." else aiQuickAnswer.orEmpty(),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(18.dp)
-                    )
+                RafiqAiEntrance {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isSearching) {
+                            Row(
+                                modifier = Modifier.padding(18.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                RafiqLogoMark(
+                                    modifier = Modifier.size(20.dp),
+                                    isThinking = true,
+                                    showContainer = false
+                                )
+                                Text(
+                                    text = "جارٍ التفكير...",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = aiQuickAnswer.orEmpty(),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(18.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -242,12 +276,36 @@ fun HomeWorkspaceScreen(
                         }
                     )
 
+                    if (promptText.length > 60) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onSummarizeText(promptText)
+                                        promptText = ""
+                                    }
+                            ) {
+                                Text(
+                                    text = "تلخيص النص",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             IconButton(
                                 onClick = {
                                     if (isRecording) {
@@ -265,7 +323,7 @@ fun HomeWorkspaceScreen(
                                     }
                                 },
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(40.dp)
                                     .testTag("home_record_button")
                             ) {
                                 Icon(
@@ -276,29 +334,29 @@ fun HomeWorkspaceScreen(
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                             IconButton(
                                 onClick = { audioPicker.launch(arrayOf("audio/*")) },
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(
                                     imageVector = ThinIcons.AudioWave,
                                     contentDescription = "ملف صوتي",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                             IconButton(
                                 onClick = { pdfPicker.launch(arrayOf("application/pdf")) },
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(
                                     imageVector = ThinIcons.Document,
                                     contentDescription = "رفع PDF",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
@@ -307,24 +365,12 @@ fun HomeWorkspaceScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (promptText.length > 60) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            onSummarizeText(promptText)
-                                            promptText = ""
-                                        }
-                                ) {
-                                    Text(
-                                        text = "تلخيص النص",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                                    )
-                                }
-                            }
+                            ModelSelectorPill(
+                                activeModelName = activeModel.displayName,
+                                isCustom = activeModel.isCustom,
+                                onClick = { showModelSwitcher = true },
+                                testTag = "home_model_selector_pill"
+                            )
 
                             Surface(
                                 color = if (promptText.isNotBlank()) {
@@ -366,6 +412,11 @@ fun HomeWorkspaceScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                WorkspaceActionChip(
+                    icon = ThinIcons.Spark,
+                    label = "المساعد الذكي",
+                    onClick = onOpenAssistant
+                )
                 WorkspaceActionChip(
                     icon = ThinIcons.AudioWave,
                     label = "تفريغ محاضرة",
@@ -420,6 +471,16 @@ fun HomeWorkspaceScreen(
             onTogglePause = toggleHomePause,
             onMinimize = { showRecorderSheet = false },
             onStopAndTranscribe = stopHomeRecording
+        )
+    }
+
+    if (showModelSwitcher) {
+        ModelSwitcherBottomSheet(
+            availableModels = availableModels,
+            activeModelId = activeModel.id,
+            onSelectModel = onSelectActiveModel,
+            onManageModels = onOpenModelSettings,
+            onDismiss = { showModelSwitcher = false }
         )
     }
 }

@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.NewsArticle
 import com.example.data.model.NewsSource
 import com.example.notifications.NotificationChannels
+import com.example.ui.components.RafiqAiEntrance
 import com.example.ui.components.ThinIcons
 import com.example.ui.viewmodel.AiTaskState
 import com.example.ui.viewmodel.SyncState
@@ -138,8 +139,8 @@ fun CampusNewsScreen(
                             },
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
+                                containerColor = MaterialTheme.colorScheme.secondary,
+                                contentColor = MaterialTheme.colorScheme.onSecondary
                             ),
                             modifier = Modifier
                                 .height(48.dp)
@@ -245,16 +246,18 @@ fun CampusNewsScreen(
                         }
                     } else {
                         items(filteredArticles, key = { it.id }) { article ->
-                            NewsArticleCard(
-                                article = article,
-                                onToggleBookmark = { onToggleBookmark(article) },
-                                onOpenUrl = {
-                                    runCatching {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(article.articleUrl))
-                                        context.startActivity(intent)
+                            RafiqAiEntrance {
+                                NewsArticleCard(
+                                    article = article,
+                                    onToggleBookmark = { onToggleBookmark(article) },
+                                    onOpenUrl = {
+                                        runCatching {
+                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(article.articleUrl))
+                                            context.startActivity(intent)
+                                        }
                                     }
-                                }
-                            )
+                                )
+                            }
                         }
                     }
                 }
@@ -373,7 +376,7 @@ private fun AddNewsSourceDialog(
                 OutlinedTextField(
                     value = feedUrl,
                     onValueChange = { feedUrl = it },
-                    placeholder = { Text("https://university.edu/news/rss") },
+                    placeholder = { Text("رابط الأخبار أو RSS (اختياري)") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -390,8 +393,15 @@ private fun AddNewsSourceDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(institution, feedUrl, keywords) },
-                enabled = institution.isNotBlank() && feedUrl.isNotBlank()
+                onClick = {
+                    val resolvedFeed = feedUrl.trim().ifBlank { institution.trim() }
+                    onConfirm(institution.trim(), resolvedFeed, keywords)
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary
+                ),
+                enabled = institution.isNotBlank()
             ) {
                 Text("حفظ")
             }

@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,13 +58,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AiModelOption
+import com.example.data.model.BuiltInAiModels
 import com.example.data.model.ChatMessage
 import com.example.data.model.CurriculumPdf
 import com.example.data.model.Folder
 import com.example.data.model.Lecture
 import com.example.data.model.LectureReviewState
+import com.example.data.model.LectureTranscriptionStatus
 import com.example.data.model.StudyAssistState
 import com.example.media.AudioPlaybackState
+import com.example.media.RecordedPlaybackState
+import com.example.ui.components.ModelSwitcherBottomSheet
+import com.example.ui.components.OfflineRecordingPlayerBar
+import com.example.ui.components.RafiqAiEntrance
 import com.example.ui.components.RafiqLogoMark
 import com.example.ui.components.SocraticChatComposer
 import com.example.ui.components.ThinIcons
@@ -75,8 +86,14 @@ fun LectureDetailScreen(
     reviewState: LectureReviewState,
     assistState: StudyAssistState,
     audioPlaybackState: AudioPlaybackState,
+    recordedPlaybackState: RecordedPlaybackState = RecordedPlaybackState(),
+    isOnline: Boolean = true,
     isStreaming: Boolean,
     socraticMode: Boolean,
+    availableModels: List<AiModelOption> = BuiltInAiModels.defaults,
+    activeModel: AiModelOption = BuiltInAiModels.defaults.first(),
+    onSelectActiveModel: (String) -> Unit = {},
+    onOpenModelSettings: () -> Unit = {},
     onToggleSocraticMode: (Boolean) -> Unit,
     nightReadingMode: Boolean,
     onToggleNightReading: () -> Unit,
@@ -91,6 +108,11 @@ fun LectureDetailScreen(
     onSkipAudioNext: () -> Unit,
     onSkipAudioPrevious: () -> Unit,
     onCloseAudioPlayer: () -> Unit,
+    onTranscribePendingNow: () -> Unit = {},
+    onToggleRecordedAudio: () -> Unit = {},
+    onSeekRecordedAudio: (Long) -> Unit = {},
+    onSkipRecordedAudio: (Long) -> Unit = {},
+    onCycleRecordedAudioSpeed: () -> Unit = {},
     onGenerateMindMap: (Boolean) -> Unit,
     onStartQuickExam: (Boolean) -> Unit,
     onLinkAndComparePdf: (CurriculumPdf) -> Unit,
@@ -102,9 +124,11 @@ fun LectureDetailScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var questionInput by remember { mutableStateOf("") }
     var showMoveDialog by remember { mutableStateOf(false) }
+    var showMindMap by remember(lecture.id) { mutableStateOf(false) }
     var showMindMapDialog by remember { mutableStateOf(false) }
     var showQuickExamDialog by remember { mutableStateOf(false) }
     var showLinkPdfSheet by remember { mutableStateOf(false) }
+    var showModelSwitcher by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -226,6 +250,15 @@ fun LectureDetailScreen(
                                     .padding(20.dp),
                                 verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
+                                if (lecture.transcriptionStatus != LectureTranscriptionStatus.COMPLETED) {
+                                    PendingTranscriptionDetailBanner(
+                                        status = lecture.transcriptionStatus,
+                                        errorMessage = lecture.transcriptionError,
+                                        isOnline = isOnline,
+                                        onTranscribeNow = onTranscribePendingNow
+                                    )
+                                }
+
                                 ExtraCurricularAlertsCard(
                                     linkedPdfId = lecture.linkedPdfId,
                                     linkedPdfTitle = lecture.linkedPdfTitle,
@@ -242,58 +275,104 @@ fun LectureDetailScreen(
                                     }
                                 )
 
+                                if (lecture.localAudioPath.isNotBlank()) {
+                                    OfflineRecordingPlayerBar(
+                                        lectureId = lecture.id,
+                                        durationFallbackSeconds = lecture.durationSeconds,
+                                        playbackState = recordedPlaybackState,
+                                        onTogglePlay = onToggleRecordedAudio,
+                                        onSeekTo = onSeekRecordedAudio,
+                                        onSkipBackward = { onSkipRecordedAudio(-10_000L) },
+                                        onSkipForward = { onSkipRecordedAudio(10_000L) },
+                                        onCycleSpeed = onCycleRecordedAudioSpeed
+                                    )
+                                }
+
                                 StudyAssistActionRow(
-                                    isGeneratingAudio = assistState.isGeneratingAudio,
-                                    isGeneratingMindMap = assistState.isGeneratingMindMap,
                                     isGeneratingExam = assistState.isGeneratingExam,
-                                    listenTag = "lecture_listen_summary_button",
-                                    mindMapTag = "lecture_mind_map_button",
                                     examTag = "lecture_quick_exam_button",
-                                    onListenSummary = onListenSummary,
-                                    onOpenMindMap = {
-                                        showMindMapDialog = true
-                                        onGenerateMindMap(false)
-                                    },
                                     onOpenQuickExam = {
                                         showQuickExamDialog = true
                                         onStartQuickExam(false)
                                     }
                                 )
 
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shape = RoundedCornerShape(18.dp),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(20.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                RafiqAiEntrance {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shape = RoundedCornerShape(18.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text("الملخص", style = MaterialTheme.typography.titleLarge)
-                                        Text(
-                                            text = lecture.summary.ifBlank { "لا يوجد ملخص." },
-                                            style = MaterialTheme.typography.bodyLarge
-                                        )
+                                        Column(
+                                            modifier = Modifier.padding(20.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text("الملخص", style = MaterialTheme.typography.titleLarge)
+                                                ListenSummaryHeaderButton(
+                                                    isLoading = assistState.isGeneratingAudio,
+                                                    onClick = onListenSummary,
+                                                    modifier = Modifier.testTag("lecture_listen_summary_button")
+                                                )
+                                            }
+                                            SummaryViewModeToggle(
+                                                showMindMap = showMindMap,
+                                                onSelectMode = { mindMap ->
+                                                    showMindMap = mindMap
+                                                    if (mindMap && assistState.mindMap == null && !assistState.isGeneratingMindMap) {
+                                                        onGenerateMindMap(false)
+                                                    }
+                                                },
+                                                textTag = "lecture_summary_text_mode",
+                                                mindMapTag = "lecture_summary_mindmap_mode"
+                                            )
+                                            AnimatedContent(
+                                                targetState = showMindMap,
+                                                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                                                label = "lecture_summary_mindmap_toggle"
+                                            ) { isMindMap ->
+                                                if (isMindMap) {
+                                                    InlineMindMapCanvasCard(
+                                                        graph = assistState.mindMap,
+                                                        isLoading = assistState.isGeneratingMindMap,
+                                                        error = assistState.error,
+                                                        onRegenerate = { onGenerateMindMap(true) },
+                                                        onExpandFullscreen = { showMindMapDialog = true }
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = lecture.summary.ifBlank { "لا يوجد ملخص." },
+                                                        style = MaterialTheme.typography.bodyLarge
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 
                             if (lecture.keyPoints.isNotEmpty()) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shape = RoundedCornerShape(18.dp),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(20.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                RafiqAiEntrance {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shape = RoundedCornerShape(18.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text("النقاط الأساسية", style = MaterialTheme.typography.titleMedium)
-                                        lecture.keyPoints.forEach { point ->
-                                            Row(verticalAlignment = Alignment.Top) {
-                                                Text("• ", color = MaterialTheme.colorScheme.primary)
-                                                Text(point, style = MaterialTheme.typography.bodyMedium)
+                                        Column(
+                                            modifier = Modifier.padding(20.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Text("النقاط الأساسية", style = MaterialTheme.typography.titleMedium)
+                                            lecture.keyPoints.forEach { point ->
+                                                Row(verticalAlignment = Alignment.Top) {
+                                                    Text("• ", color = MaterialTheme.colorScheme.primary)
+                                                    Text(point, style = MaterialTheme.typography.bodyMedium)
+                                                }
                                             }
                                         }
                                     }
@@ -306,8 +385,21 @@ fun LectureDetailScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
-                                .padding(20.dp)
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
+                            if (lecture.localAudioPath.isNotBlank()) {
+                                OfflineRecordingPlayerBar(
+                                    lectureId = lecture.id,
+                                    durationFallbackSeconds = lecture.durationSeconds,
+                                    playbackState = recordedPlaybackState,
+                                    onTogglePlay = onToggleRecordedAudio,
+                                    onSeekTo = onSeekRecordedAudio,
+                                    onSkipBackward = { onSkipRecordedAudio(-10_000L) },
+                                    onSkipForward = { onSkipRecordedAudio(10_000L) },
+                                    onCycleSpeed = onCycleRecordedAudioSpeed
+                                )
+                            }
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
                                 shape = RoundedCornerShape(18.dp),
@@ -362,7 +454,10 @@ fun LectureDetailScreen(
                                 },
                                 inputTestTag = "lecture_question_input",
                                 sendTestTag = "send_lecture_question_button",
-                                socraticSwitchTestTag = "lecture_socratic_mode_switch"
+                                socraticSwitchTestTag = "lecture_socratic_mode_switch",
+                                activeModelName = activeModel.displayName,
+                                isCustomModel = activeModel.isCustom,
+                                onModelPillClick = { showModelSwitcher = true }
                             )
                         }
                     }
@@ -426,6 +521,16 @@ fun LectureDetailScreen(
         )
     }
 
+    if (showModelSwitcher) {
+        ModelSwitcherBottomSheet(
+            availableModels = availableModels,
+            activeModelId = activeModel.id,
+            onSelectModel = onSelectActiveModel,
+            onManageModels = onOpenModelSettings,
+            onDismiss = { showModelSwitcher = false }
+        )
+    }
+
     if (showMoveDialog) {
         AlertDialog(
             onDismissRequest = { showMoveDialog = false },
@@ -472,44 +577,118 @@ fun LectureDetailScreen(
 
 @Composable
 fun ChatBubble(message: ChatMessage) {
-    Box(
-        modifier = Modifier.fillMaxWidth(),
-        contentAlignment = if (message.isFromUser) Alignment.CenterStart else Alignment.CenterEnd
-    ) {
-        Surface(
-            color = if (message.isFromUser) {
-                MaterialTheme.colorScheme.surfaceVariant
-            } else {
-                MaterialTheme.colorScheme.surface
-            },
-            shape = RoundedCornerShape(18.dp),
-            border = if (message.isFromUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            modifier = Modifier.widthIn(max = 360.dp)
+    val content: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = if (message.isFromUser) Alignment.CenterStart else Alignment.CenterEnd
         ) {
-            if (!message.isFromUser && message.text == "...") {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    RafiqLogoMark(
-                        modifier = Modifier.size(20.dp),
-                        isThinking = true,
-                        showContainer = false
-                    )
+            Surface(
+                color = if (message.isFromUser) {
+                    MaterialTheme.colorScheme.surfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+                shape = RoundedCornerShape(18.dp),
+                border = if (message.isFromUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.widthIn(max = 360.dp)
+            ) {
+                if (!message.isFromUser && message.text == "...") {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        RafiqLogoMark(
+                            modifier = Modifier.size(20.dp),
+                            isThinking = true,
+                            showContainer = false
+                        )
+                        Text(
+                            text = "جارٍ التحليل...",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                } else {
                     Text(
-                        text = "جارٍ التحليل...",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium
+                        text = message.text,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                     )
                 }
-            } else {
+            }
+        }
+    }
+
+    if (message.isFromUser) {
+        content()
+    } else {
+        RafiqAiEntrance { content() }
+    }
+}
+
+@Composable
+private fun PendingTranscriptionDetailBanner(
+    status: String,
+    errorMessage: String,
+    isOnline: Boolean,
+    onTranscribeNow: () -> Unit
+) {
+    val isTranscribing = status == LectureTranscriptionStatus.TRANSCRIBING
+    val isFailed = status == LectureTranscriptionStatus.FAILED
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text(
-                    text = message.text,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    text = when {
+                        isTranscribing -> "جارٍ تفريغ التسجيل بالذكاء الاصطناعي..."
+                        isFailed -> "تعذر التفريغ التلقائي"
+                        else -> "بانتظار الإنترنت للتفريغ"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                 )
+                Text(
+                    text = when {
+                        isFailed && errorMessage.isNotBlank() -> errorMessage
+                        isTranscribing -> "سيتم حفظ الملخص والتفريغ ومزامنتهما فور الانتهاء."
+                        else -> "التسجيل محفوظ بأمان على جهازك وسيُفرّغ تلقائياً بمجرد عودة الاتصال."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (isTranscribing) {
+                Spacer(modifier = Modifier.width(12.dp))
+                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+            } else if (isOnline) {
+                Spacer(modifier = Modifier.width(12.dp))
+                androidx.compose.material3.Button(
+                    onClick = onTranscribeNow,
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("detail_transcribe_now_button")
+                ) {
+                    Text("تفريغ الآن")
+                }
             }
         }
     }

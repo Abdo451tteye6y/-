@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -8,8 +10,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -25,18 +29,59 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+private val EaseOutQuartic = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f)
+
+/**
+ * Smooth entrance animation for AI replies, summaries, and cards:
+ * opacity 0 -> 1 and translateY 6.dp -> 0.dp over 300ms ease-out.
+ */
+@Composable
+fun RafiqAiEntrance(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val density = LocalDensity.current
+    val initialOffsetPx = with(density) { 6.dp.toPx() }
+    val alphaAnim = remember { Animatable(0f) }
+    val offsetAnim = remember { Animatable(initialOffsetPx) }
+
+    LaunchedEffect(Unit) {
+        alphaAnim.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 300, easing = EaseOutQuartic)
+        )
+    }
+    LaunchedEffect(Unit) {
+        offsetAnim.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(durationMillis = 300, easing = EaseOutQuartic)
+        )
+    }
+
+    Box(
+        modifier = modifier.graphicsLayer {
+            alpha = alphaAnim.value
+            translationY = offsetAnim.value
+        }
+    ) {
+        content()
+    }
+}
 
 /**
  * Rafiq flagship monogram:
  * Sleek geometric "R" / open-page curve in Warm Ivory Cream (#F4EFE6)
  * paired with a soft Calm Periwinkle (#6E85F7) accent dot, rendered directly
  * without a boxy frame.
- * - Idle state: subtle calm breathing scale & gentle dot pulse.
- * - Thinking state: smooth shimmer along the curve & glowing dot pulse.
+ * - Idle state: calm breathing scale & gentle dot pulse.
+ * - Thinking state: periwinkle dot scales 1.0 -> 1.35 with soft glow opacity + curve shimmer.
  */
 @Composable
 fun RafiqLogoMark(
@@ -84,14 +129,23 @@ fun RafiqLogoMark(
         ),
         label = "think_dash"
     )
-    val dotPulse by infiniteTransition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 1.18f,
+    val dotPulseScale by infiniteTransition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.35f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "dot_pulse"
+        label = "dot_pulse_scale"
+    )
+    val dotGlowAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.14f,
+        targetValue = 0.36f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dot_glow_alpha"
     )
 
     val pathMeasure = remember { PathMeasure() }
@@ -103,7 +157,7 @@ fun RafiqLogoMark(
         if (showContainer) {
             val radius = 14f * u
             drawRoundRect(
-                color = Color(0xFF1D1E22),
+                color = Color(0xFF1F1F23),
                 size = size,
                 cornerRadius = CornerRadius(radius, radius)
             )
@@ -193,13 +247,26 @@ fun RafiqLogoMark(
             }
 
             val dotCenter = Offset(18f * u, 40f * u)
-            val dotRadius = 3.5f * u * (if (isThinking) dotPulse else 1.0f)
-            val dotAlpha = if (isThinking) 1.0f else idleAlpha
-            drawCircle(
-                color = dotColor.copy(alpha = dotAlpha),
-                radius = dotRadius,
-                center = dotCenter
-            )
+            val baseDotRadius = 3.5f * u
+            if (isThinking) {
+                // Soft periwinkle glow aura + 1.0 -> 1.35 breathing scale
+                drawCircle(
+                    color = dotColor.copy(alpha = dotGlowAlpha),
+                    radius = baseDotRadius * dotPulseScale * 1.65f,
+                    center = dotCenter
+                )
+                drawCircle(
+                    color = dotColor,
+                    radius = baseDotRadius * dotPulseScale,
+                    center = dotCenter
+                )
+            } else {
+                drawCircle(
+                    color = dotColor.copy(alpha = idleAlpha),
+                    radius = baseDotRadius,
+                    center = dotCenter
+                )
+            }
         }
     }
 }

@@ -24,8 +24,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Subject
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Button
@@ -197,13 +199,13 @@ private fun InteractiveMindMapCanvas(
     graph: MindMapGraph,
     scale: Float,
     panOffset: Offset,
+    compact: Boolean = false,
     onTransform: (Offset, Float) -> Unit
 ) {
     val density = LocalDensity.current
-    val r1Px = with(density) { 155.dp.toPx() }
-    val r2Px = with(density) { 275.dp.toPx() }
-    val accentColor = MaterialTheme.colorScheme.primary
-    val secondaryLine = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
+    val r1Px = with(density) { (if (compact) 115.dp else 155.dp).toPx() }
+    val r2Px = with(density) { (if (compact) 205.dp else 275.dp).toPx() }
+    val lineColor = MaterialTheme.colorScheme.primary
 
     val layoutPositions = remember(graph, r1Px, r2Px) {
         computeMindMapLayout(graph, r1Px, r2Px)
@@ -245,8 +247,8 @@ private fun InteractiveMindMapCanvas(
                     val isRootEdge = graph.nodes.firstOrNull { it.id == edge.fromId }?.level == 0
                     drawPath(
                         path = path,
-                        color = if (isRootEdge) accentColor.copy(alpha = 0.72f) else secondaryLine,
-                        style = Stroke(width = if (isRootEdge) 3.5f else 2.2f, cap = StrokeCap.Round)
+                        color = if (isRootEdge) lineColor.copy(alpha = 0.85f) else lineColor.copy(alpha = 0.55f),
+                        style = Stroke(width = if (isRootEdge) 3.5f else 2.4f, cap = StrokeCap.Round)
                     )
                 }
             }
@@ -267,7 +269,8 @@ private fun InteractiveMindMapCanvas(
                         val rel = layoutPositions[node.id] ?: Offset.Zero
                         val x = (centerX + rel.x - placeable.width / 2f).roundToInt()
                         val y = (centerY + rel.y - placeable.height / 2f).roundToInt()
-                        placeable.placeRelative(x, y)
+                        // Use physical coordinates so RTL direction does not mirror node positions relative to Canvas lines.
+                        placeable.place(x, y)
                     }
                 }
             }
@@ -281,20 +284,16 @@ private fun MindMapNodeChip(node: MindMapNode) {
     val isBranch = node.level == 1
 
     Surface(
-        color = when {
-            isRoot -> MaterialTheme.colorScheme.primary
-            isBranch -> MaterialTheme.colorScheme.surface
-            else -> MaterialTheme.colorScheme.surfaceVariant
-        },
+        color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(if (isRoot) 16.dp else 12.dp),
-        border = if (isRoot) {
-            null
-        } else {
-            BorderStroke(
-                width = 1.dp,
-                color = if (isBranch) MaterialTheme.colorScheme.primary.copy(alpha = 0.48f) else MaterialTheme.colorScheme.outline
-            )
-        },
+        border = BorderStroke(
+            width = if (isRoot) 1.5.dp else 1.dp,
+            color = when {
+                isRoot -> MaterialTheme.colorScheme.primary
+                isBranch -> MaterialTheme.colorScheme.primary.copy(alpha = 0.52f)
+                else -> MaterialTheme.colorScheme.outline
+            }
+        ),
         modifier = Modifier.widthIn(min = 68.dp, max = 148.dp)
     ) {
         Text(
@@ -304,11 +303,11 @@ private fun MindMapNodeChip(node: MindMapNode) {
                 isBranch -> MaterialTheme.typography.labelLarge
                 else -> MaterialTheme.typography.labelMedium
             },
-            color = if (isRoot) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+            color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
         )
     }
 }
@@ -661,6 +660,10 @@ fun QuickExamSimulatorDialog(
                             }
                             Button(
                                 onClick = onRegenerate,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                    contentColor = MaterialTheme.colorScheme.onSecondary
+                                ),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -772,8 +775,8 @@ fun QuickExamSimulatorDialog(
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                    contentColor = MaterialTheme.colorScheme.onSecondary
                                 ),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
@@ -791,17 +794,295 @@ fun QuickExamSimulatorDialog(
     }
 }
 
+@Composable
+fun ListenSummaryHeaderButton(
+    isLoading: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = !isLoading, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (isLoading) {
+                CircularProgressIndicator(
+                    strokeWidth = 1.8.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = com.example.ui.components.ThinIcons.AudioWave,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            Text(
+                text = "استماع للملخص",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+fun SummaryViewModeToggle(
+    showMindMap: Boolean,
+    onSelectMode: (Boolean) -> Unit,
+    textTag: String = "summary_text_mode_button",
+    mindMapTag: String = "summary_mindmap_mode_button",
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            SummaryToggleSegment(
+                label = "نص الملخص",
+                icon = Icons.AutoMirrored.Rounded.Subject,
+                selected = !showMindMap,
+                onClick = { onSelectMode(false) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(textTag)
+            )
+            SummaryToggleSegment(
+                label = "خريطة ذهنية",
+                icon = com.example.ui.components.ThinIcons.Spark,
+                selected = showMindMap,
+                onClick = { onSelectMode(true) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(mindMapTag)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SummaryToggleSegment(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        shape = RoundedCornerShape(9.dp),
+        border = if (selected) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
+        } else {
+            null
+        },
+        modifier = modifier
+            .clip(RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+fun InlineMindMapCanvasCard(
+    graph: MindMapGraph?,
+    isLoading: Boolean,
+    error: String?,
+    onRegenerate: () -> Unit,
+    onExpandFullscreen: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var scale by remember(graph) { mutableFloatStateOf(0.84f) }
+    var panOffset by remember(graph) { mutableStateOf(Offset.Zero) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(380.dp)
+            .clip(RoundedCornerShape(14.dp))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds(),
+            contentAlignment = Alignment.Center
+        ) {
+            when {
+                isLoading -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(20.dp)
+                    ) {
+                        RafiqLogoMark(
+                            modifier = Modifier.size(40.dp),
+                            isThinking = true,
+                            showContainer = false
+                        )
+                        Text(
+                            text = "جاري بناء الخريطة الذهنية...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                error != null && graph == null -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(20.dp)
+                    ) {
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center
+                        )
+                        OutlinedButton(onClick = onRegenerate) {
+                            Text("إعادة المحاولة")
+                        }
+                    }
+                }
+                graph != null && graph.nodes.isNotEmpty() -> {
+                    InteractiveMindMapCanvas(
+                        graph = graph,
+                        scale = scale,
+                        panOffset = panOffset,
+                        compact = true,
+                        onTransform = { panDelta, zoomFactor ->
+                            scale = (scale * zoomFactor).coerceIn(0.5f, 2.6f)
+                            panOffset += panDelta
+                        }
+                    )
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    scale = 0.84f
+                                    panOffset = Offset.Zero
+                                },
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CenterFocusStrong,
+                                    contentDescription = "توسيط",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onRegenerate,
+                                enabled = !isLoading,
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "إعادة التوليد",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onExpandFullscreen,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .testTag("mind_map_expand_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.OpenInFull,
+                                    contentDescription = "ملء الشاشة",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = "اسحب للتحريك • قرّب للتكبير",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                else -> {
+                    OutlinedButton(onClick = onRegenerate) {
+                        Text("إنشاء خريطة ذهنية")
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StudyAssistActionRow(
-    isGeneratingAudio: Boolean,
-    isGeneratingMindMap: Boolean,
     isGeneratingExam: Boolean,
-    listenTag: String,
-    mindMapTag: String,
     examTag: String,
-    onListenSummary: () -> Unit,
-    onOpenMindMap: () -> Unit,
     onOpenQuickExam: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -811,21 +1092,7 @@ fun StudyAssistActionRow(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         AssistChipButton(
-            label = "استماع للملخص",
-            icon = com.example.ui.components.ThinIcons.AudioWave,
-            isLoading = isGeneratingAudio,
-            onClick = onListenSummary,
-            modifier = Modifier.testTag(listenTag)
-        )
-        AssistChipButton(
-            label = "خريطة ذهنية",
-            icon = com.example.ui.components.ThinIcons.Spark,
-            isLoading = isGeneratingMindMap,
-            onClick = onOpenMindMap,
-            modifier = Modifier.testTag(mindMapTag)
-        )
-        AssistChipButton(
-            label = "اختبار سريع (5 دقائق)",
+            label = "اختبار سريع (٥ دقائق)",
             icon = Icons.Rounded.Timer,
             isLoading = isGeneratingExam,
             onClick = onOpenQuickExam,

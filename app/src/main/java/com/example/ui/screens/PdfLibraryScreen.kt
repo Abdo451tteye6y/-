@@ -5,6 +5,10 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -12,8 +16,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +32,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -42,15 +46,21 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,15 +70,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.unit.sp
+import com.example.data.model.AiModelOption
+import com.example.data.model.BuiltInAiModels
 import com.example.data.model.ChatMessage
 import com.example.data.model.CurriculumPdf
+import com.example.data.model.LectureReviewState
 import com.example.data.model.StudyAssistState
 import com.example.media.AudioPlaybackState
 import com.example.ui.components.MasteryBadgeChip
+import com.example.ui.components.ModelSwitcherBottomSheet
+import com.example.ui.components.RafiqAiEntrance
 import com.example.ui.components.RafiqLogoMark
 import com.example.ui.components.SocraticChatComposer
 import com.example.ui.components.ThinIcons
@@ -76,7 +94,12 @@ import com.example.ui.components.formatItemShortDate
 import com.example.ui.viewmodel.AiTaskState
 import com.example.ui.viewmodel.SyncState
 
-private val PAGE_CITATION_REGEX = Regex("""\[?\(?ص\s*(\d+)\)?\]?""")
+private val PAGE_CITATION_REGEX = Regex("""\[?\(?(?:ص|صفحة|page|p\.)\s*(\d+)\)?\]?""", RegexOption.IGNORE_CASE)
+
+private data class PdfCitationPreviewRequest(
+    val pageNumber: Int,
+    val quotedSnippet: String
+)
 
 @Composable
 fun PdfLibraryScreen(
@@ -135,8 +158,8 @@ fun PdfLibraryScreen(
                             onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
+                                containerColor = MaterialTheme.colorScheme.secondary,
+                                contentColor = MaterialTheme.colorScheme.onSecondary
                             ),
                             modifier = Modifier
                                 .height(48.dp)
@@ -264,13 +287,20 @@ fun PdfLibraryScreen(
 fun PdfChatScreen(
     pdf: CurriculumPdf,
     messages: List<ChatMessage>,
+    reviewState: LectureReviewState = LectureReviewState(),
     assistState: StudyAssistState,
     audioPlaybackState: AudioPlaybackState,
     isStreaming: Boolean,
     socraticMode: Boolean,
+    availableModels: List<AiModelOption> = BuiltInAiModels.defaults,
+    activeModel: AiModelOption = BuiltInAiModels.defaults.first(),
+    onSelectActiveModel: (String) -> Unit = {},
+    onOpenModelSettings: () -> Unit = {},
     onToggleSocraticMode: (Boolean) -> Unit,
     isLocalAvailable: Boolean,
     onAskQuestion: (String) -> Unit,
+    onGenerateFlashcards: () -> Unit = {},
+    onGenerateQuiz: () -> Unit = {},
     onRenderPdfPage: suspend (Int) -> Bitmap?,
     onListenSummary: () -> Unit,
     onToggleAudioPlayPause: () -> Unit,
@@ -284,10 +314,13 @@ fun PdfChatScreen(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    var selectedTab by remember { mutableIntStateOf(0) }
     var input by remember { mutableStateOf("") }
-    var previewPageNumber by remember { mutableStateOf<Int?>(null) }
+    var previewCitation by remember { mutableStateOf<PdfCitationPreviewRequest?>(null) }
+    var showMindMap by remember(pdf.id) { mutableStateOf(false) }
     var showMindMapDialog by remember { mutableStateOf(false) }
     var showQuickExamDialog by remember { mutableStateOf(false) }
+    var showModelSwitcher by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -326,63 +359,158 @@ fun PdfChatScreen(
                     .widthIn(max = 720.dp)
                     .fillMaxSize()
             ) {
-                LazyColumn(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                TabRow(
+                    selectedTabIndex = selectedTab,
+                    containerColor = MaterialTheme.colorScheme.background,
+                    indicator = { tabPositions ->
+                        TabRowDefaults.SecondaryIndicator(
+                            modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 ) {
-                    item {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                                Column(
-                                modifier = Modifier.padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = ThinIcons.Spark,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("ملخص المنهج", style = MaterialTheme.typography.titleMedium)
-                                }
-                                Text(pdf.summary, style = MaterialTheme.typography.bodyMedium)
-                                StudyAssistActionRow(
-                                    isGeneratingAudio = assistState.isGeneratingAudio,
-                                    isGeneratingMindMap = assistState.isGeneratingMindMap,
-                                    isGeneratingExam = assistState.isGeneratingExam,
-                                    listenTag = "pdf_listen_summary_button",
-                                    mindMapTag = "pdf_mind_map_button",
-                                    examTag = "pdf_quick_exam_button",
-                                    onListenSummary = onListenSummary,
-                                    onOpenMindMap = {
-                                        showMindMapDialog = true
-                                        onGenerateMindMap(false)
-                                    },
-                                    onOpenQuickExam = {
-                                        showQuickExamDialog = true
-                                        onStartQuickExam(false)
+                    Tab(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        text = { Text("اسأل المنهج", maxLines = 1) },
+                        modifier = Modifier.testTag("pdf_chat_tab")
+                    )
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        text = { Text("مراجعة ذكية", maxLines = 1) },
+                        modifier = Modifier.testTag("pdf_smart_review_tab")
+                    )
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (selectedTab) {
+                        0 -> {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                    contentPadding = PaddingValues(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    item {
+                                        RafiqAiEntrance {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.surface,
+                                                shape = RoundedCornerShape(18.dp),
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(18.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Icon(
+                                                                imageVector = ThinIcons.Spark,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(8.dp))
+                                                            Text("ملخص المنهج", style = MaterialTheme.typography.titleMedium)
+                                                        }
+                                                        ListenSummaryHeaderButton(
+                                                            isLoading = assistState.isGeneratingAudio,
+                                                            onClick = onListenSummary,
+                                                            modifier = Modifier.testTag("pdf_listen_summary_button")
+                                                        )
+                                                    }
+                                                    SummaryViewModeToggle(
+                                                        showMindMap = showMindMap,
+                                                        onSelectMode = { mindMap ->
+                                                            showMindMap = mindMap
+                                                            if (mindMap && assistState.mindMap == null && !assistState.isGeneratingMindMap) {
+                                                                onGenerateMindMap(false)
+                                                            }
+                                                        },
+                                                        textTag = "pdf_summary_text_mode",
+                                                        mindMapTag = "pdf_summary_mindmap_mode"
+                                                    )
+                                                    AnimatedContent(
+                                                        targetState = showMindMap,
+                                                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                                                        label = "pdf_summary_mindmap_toggle"
+                                                    ) { isMindMap ->
+                                                        if (isMindMap) {
+                                                            InlineMindMapCanvasCard(
+                                                                graph = assistState.mindMap,
+                                                                isLoading = assistState.isGeneratingMindMap,
+                                                                error = assistState.error,
+                                                                onRegenerate = { onGenerateMindMap(true) },
+                                                                onExpandFullscreen = { showMindMapDialog = true }
+                                                            )
+                                                        } else {
+                                                            Text(pdf.summary, style = MaterialTheme.typography.bodyMedium)
+                                                        }
+                                                    }
+                                                    StudyAssistActionRow(
+                                                        isGeneratingExam = assistState.isGeneratingExam,
+                                                        examTag = "pdf_quick_exam_button",
+                                                        onOpenQuickExam = {
+                                                            showQuickExamDialog = true
+                                                            onStartQuickExam(false)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
+
+                                    items(messages, key = { it.id }) { msg ->
+                                        if (msg.isFromUser) {
+                                            ChatBubble(message = msg)
+                                        } else {
+                                            CitedPdfAnswerBubble(
+                                                message = msg,
+                                                onCitationClick = { page, snippet ->
+                                                    previewCitation = PdfCitationPreviewRequest(
+                                                        pageNumber = page,
+                                                        quotedSnippet = snippet
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                SocraticChatComposer(
+                                    value = input,
+                                    onValueChange = { input = it },
+                                    defaultPlaceholder = "اسأل عن المنهج...",
+                                    socraticMode = socraticMode,
+                                    onToggleSocraticMode = onToggleSocraticMode,
+                                    isStreaming = isStreaming,
+                                    onSend = {
+                                        onAskQuestion(input)
+                                        input = ""
+                                    },
+                                    inputTestTag = "pdf_question_input",
+                                    sendTestTag = "send_pdf_question_button",
+                                    socraticSwitchTestTag = "pdf_socratic_mode_switch",
+                                    activeModelName = activeModel.displayName,
+                                    isCustomModel = activeModel.isCustom,
+                                    onModelPillClick = { showModelSwitcher = true }
                                 )
                             }
                         }
-                    }
-
-                    items(messages, key = { it.id }) { msg ->
-                        if (msg.isFromUser) {
-                            ChatBubble(message = msg)
-                        } else {
-                            CitedPdfAnswerBubble(
-                                message = msg,
-                                onPageClick = { page -> previewPageNumber = page }
+                        1 -> {
+                            LectureReviewTab(
+                                reviewState = reviewState,
+                                onGenerateFlashcards = onGenerateFlashcards,
+                                onGenerateQuiz = onGenerateQuiz,
+                                onRecordMastery = onRecordMastery
                             )
                         }
                     }
@@ -396,25 +524,9 @@ fun PdfChatScreen(
                         onSkipNext = onSkipAudioNext,
                         onSkipPrevious = onSkipAudioPrevious,
                         onClose = onCloseAudioPlayer,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                     )
                 }
-
-                SocraticChatComposer(
-                    value = input,
-                    onValueChange = { input = it },
-                    defaultPlaceholder = "اسأل عن المنهج...",
-                    socraticMode = socraticMode,
-                    onToggleSocraticMode = onToggleSocraticMode,
-                    isStreaming = isStreaming,
-                    onSend = {
-                        onAskQuestion(input)
-                        input = ""
-                    },
-                    inputTestTag = "pdf_question_input",
-                    sendTestTag = "send_pdf_question_button",
-                    socraticSwitchTestTag = "pdf_socratic_mode_switch"
-                )
             }
         }
     }
@@ -440,99 +552,122 @@ fun PdfChatScreen(
         )
     }
 
-    previewPageNumber?.let { pageNum ->
-        PdfPagePreviewDialog(
-            pageNumber = pageNum,
+    previewCitation?.let { citation ->
+        PdfCitationBottomSheet(
+            pageNumber = citation.pageNumber,
+            quotedSnippet = citation.quotedSnippet,
             isLocalAvailable = isLocalAvailable,
             onRenderPdfPage = onRenderPdfPage,
-            onDismiss = { previewPageNumber = null }
+            onDismiss = { previewCitation = null }
+        )
+    }
+
+    if (showModelSwitcher) {
+        ModelSwitcherBottomSheet(
+            availableModels = availableModels,
+            activeModelId = activeModel.id,
+            onSelectModel = onSelectActiveModel,
+            onManageModels = onOpenModelSettings,
+            onDismiss = { showModelSwitcher = false }
         )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CitedPdfAnswerBubble(
     message: ChatMessage,
-    onPageClick: (Int) -> Unit
+    onCitationClick: (Int, String) -> Unit
 ) {
-    val citedPages = remember(message.text) {
-        PAGE_CITATION_REGEX.findAll(message.text)
-            .mapNotNull { it.groupValues.getOrNull(1)?.toIntOrNull() }
-            .distinct()
-            .toList()
-    }
-    val cleanedText = remember(message.text) {
-        message.text
-            .replace(PAGE_CITATION_REGEX, "")
-            .replace(Regex(" {2,}"), " ")
-            .trim()
-    }
-
-    Box(
-        modifier = Modifier.fillMaxWidth(),
-        contentAlignment = Alignment.CenterEnd
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            modifier = Modifier.widthIn(max = 380.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (!message.isFromUser && message.text == "...") {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        RafiqLogoMark(
-                            modifier = Modifier.size(20.dp),
-                            isThinking = true,
-                            showContainer = false
-                        )
-                        Text(
-                            text = "جارٍ البحث في المنهج...",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+    val parsed = remember(message.text) {
+        val pages = mutableSetOf<Int>()
+        val snippets = mutableMapOf<Int, String>()
+        val builder = buildAnnotatedString {
+            var lastIdx = 0
+            PAGE_CITATION_REGEX.findAll(message.text).forEach { match ->
+                val page = match.groupValues.getOrNull(1)?.toIntOrNull()
+                if (page != null && page > 0) {
+                    if (match.range.first > lastIdx) {
+                        append(message.text.substring(lastIdx, match.range.first))
                     }
-                } else {
-                    Text(
-                        text = cleanedText.ifBlank { message.text },
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.bodyLarge
-                    )
+                    pages.add(page)
+                    if (!snippets.containsKey(page)) {
+                        snippets[page] = extractSnippetForCitation(message.text, match.range.first)
+                    }
+                    append(" ")
+                    appendInlineContent("cite_$page", "[ص $page]")
+                    lastIdx = match.range.last + 1
                 }
+            }
+            if (lastIdx < message.text.length) {
+                append(message.text.substring(lastIdx))
+            }
+        }
+        Triple(builder, pages.toList(), snippets.toMap())
+    }
 
-                if (citedPages.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        citedPages.forEach { page ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                                ),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onPageClick(page) }
-                                    .testTag("pdf_citation_chip_$page")
-                            ) {
-                                Text(
-                                    text = "ص $page",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
-                            }
+    val annotatedText = parsed.first
+    val citedPages = parsed.second
+    val snippetsByPage = parsed.third
+
+    val inlineContentMap = remember(citedPages) {
+        citedPages.associate { page ->
+            val label = "ص $page"
+            val widthSp = (label.length * 9 + 20).coerceAtLeast(44).sp
+            "cite_$page" to InlineTextContent(
+                placeholder = Placeholder(
+                    width = widthSp,
+                    height = 24.sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.Center
+                )
+            ) {
+                CitationPill(
+                    pageNumber = page,
+                    onClick = {
+                        onCitationClick(page, snippetsByPage[page].orEmpty())
+                    }
+                )
+            }
+        }
+    }
+
+    RafiqAiEntrance {
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.widthIn(max = 380.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!message.isFromUser && message.text == "...") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            RafiqLogoMark(
+                                modifier = Modifier.size(20.dp),
+                                isThinking = true,
+                                showContainer = false
+                            )
+                            Text(
+                                text = "جارٍ البحث في المنهج...",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
                         }
+                    } else {
+                        Text(
+                            text = annotatedText,
+                            inlineContent = inlineContentMap,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyLarge
+                        )
                     }
                 }
             }
@@ -541,12 +676,61 @@ private fun CitedPdfAnswerBubble(
 }
 
 @Composable
-private fun PdfPagePreviewDialog(
+private fun CitationPill(
     pageNumber: Int,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .testTag("pdf_citation_chip_$pageNumber")
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+        ) {
+            Text(
+                text = "ص $pageNumber",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp
+                ),
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+private fun extractSnippetForCitation(fullText: String, citationStartIndex: Int): String {
+    val lineStart = fullText.lastIndexOf('\n', startIndex = (citationStartIndex - 1).coerceAtLeast(0))
+        .let { if (it < 0) 0 else it + 1 }
+    val lineEnd = fullText.indexOf('\n', startIndex = citationStartIndex)
+        .let { if (it < 0) fullText.length else it }
+    val rawLine = fullText.substring(lineStart, lineEnd)
+        .replace(PAGE_CITATION_REGEX, "")
+        .trim()
+        .removePrefix("•")
+        .trim()
+    return rawLine.ifBlank {
+        fullText.replace(PAGE_CITATION_REGEX, "").trim().take(240)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PdfCitationBottomSheet(
+    pageNumber: Int,
+    quotedSnippet: String,
     isLocalAvailable: Boolean,
     onRenderPdfPage: suspend (Int) -> Bitmap?,
     onDismiss: () -> Unit
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var bitmap by remember(pageNumber) { mutableStateOf<Bitmap?>(null) }
     var isLoading by remember(pageNumber) { mutableStateOf(true) }
 
@@ -556,78 +740,104 @@ private fun PdfPagePreviewDialog(
         isLoading = false
     }
 
-    Dialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp)
-                .widthIn(max = 560.dp)
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    CitationPill(pageNumber = pageNumber, onClick = {})
                     Text(
-                        text = "صفحة $pageNumber",
+                        text = "المصدر المقتبس من صفحة $pageNumber",
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "إغلاق")
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "إغلاق")
+                }
+            }
+
+            if (quotedSnippet.isNotBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "المقتطف المرتبط بالإجابة",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = quotedSnippet,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
                     }
                 }
+            }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 240.dp, max = 520.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.background),
-                    contentAlignment = Alignment.Center
-                ) {
-                    when {
-                        isLoading -> {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 200.dp, max = 420.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.background),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    isLoading -> {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    bitmap != null -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Image(
+                                bitmap = bitmap!!.asImageBitmap(),
+                                contentDescription = "صفحة $pageNumber",
+                                contentScale = ContentScale.FillWidth,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
-                        bitmap != null -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .verticalScroll(rememberScrollState())
-                            ) {
-                                Image(
-                                    bitmap = bitmap!!.asImageBitmap(),
-                                    contentDescription = "صفحة $pageNumber",
-                                    contentScale = ContentScale.FillWidth,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                        else -> {
-                            Text(
-                                text = if (isLocalAvailable) {
-                                    "تعذر عرض الصفحة"
-                                } else {
-                                    "الملف غير محفوظ على هذا الجهاز"
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(20.dp)
-                            )
-                        }
+                    }
+                    else -> {
+                        Text(
+                            text = if (isLocalAvailable) {
+                                "تعذر عرض صورة الصفحة"
+                            } else {
+                                "الملف الأصلي غير محفوظ على هذا الجهاز"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(20.dp)
+                        )
                     }
                 }
             }
